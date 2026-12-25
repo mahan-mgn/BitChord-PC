@@ -4,6 +4,8 @@ import { BackButton } from '@/components/BackButton';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { PlayIcon } from '@/components/icons/Transport';
 import { useSetListSaved, useSignedIn } from '@/data/music/queries';
+import { useSetSoundCloudPlaylistLike } from '@/data/soundcloud/queries';
+import { useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
 import type { QueueSource } from '@/playback/queue/timeline';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
@@ -40,15 +42,50 @@ export const detailButton = {
     'grid size-9 place-items-center rounded-full border-[0.75px] border-quaternary bg-quinary text-primary disabled:opacity-40 enabled:hover:bg-quaternary',
 };
 
+function YouTubeDetailLibraryButton({ playlistId, saved }: { playlistId: string; saved: boolean }) {
+  const signedIn = useSignedIn();
+  const setSaved = useSetListSaved();
+  if (!signedIn) return null;
+  return (
+    <button
+      className={detailButton.circle}
+      aria-label={saved ? 'Remove from Library' : 'Add to Library'}
+      aria-pressed={saved}
+      title={saved ? 'In your library' : 'Add to Library'}
+      disabled={setSaved.isPending}
+      onClick={() => setSaved.mutate({ playlistId, saved: !saved })}
+    >
+      {saved ? <Check size={18} strokeWidth={2.4} /> : <Plus size={18} strokeWidth={2.4} />}
+    </button>
+  );
+}
+
+function SoundCloudDetailLibraryButton({ playlistId, saved }: { playlistId: string; saved: boolean }) {
+  const scSignedIn = useSoundCloudSignedIn();
+  const setScSaved = useSetSoundCloudPlaylistLike();
+  if (!scSignedIn) return null;
+  return (
+    <button
+      className={detailButton.circle}
+      aria-label={saved ? 'Remove from Library' : 'Add to Library'}
+      aria-pressed={saved}
+      title={saved ? 'In your library' : 'Add to Library'}
+      disabled={setScSaved.isPending}
+      onClick={() => setScSaved.mutate({ playlistId, liked: !saved })}
+    >
+      {saved ? <Check size={18} strokeWidth={2.4} /> : <Plus size={18} strokeWidth={2.4} />}
+    </button>
+  );
+}
+
 /**
  * Album and playlist header (report §3, §14): artwork with its glow, title,
  * artist, metadata, a three-line description, then Shuffle · Play.
  */
 export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, rightActions, motion, source }: DetailHeaderProps) {
   const [expanded, setExpanded] = useState(false);
-  const signedIn = useSignedIn();
-  const setSaved = useSetListSaved();
-  const library = signedIn ? info.library : null;
+  const library = info.library;
+  const isScLibrary = Boolean(library?.playlistId.startsWith('sc:'));
   // The full-screen player covers the page: its motion artwork holds still under it.
   const covered = useUi((s) => s.fullScreen);
   const isCurrent = usePlayer((s) => {
@@ -131,18 +168,12 @@ export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, rightAct
             <PlayIcon size={18} />
             <span>Play</span>
           </button>
-          {library && (
-            <button
-              className={detailButton.circle}
-              aria-label={library.saved ? 'Remove from Library' : 'Add to Library'}
-              aria-pressed={library.saved}
-              title={library.saved ? 'In your library' : 'Add to Library'}
-              disabled={setSaved.isPending}
-              onClick={() => setSaved.mutate({ playlistId: library.playlistId, saved: !library.saved })}
-            >
-              {library.saved ? <Check size={18} strokeWidth={2.4} /> : <Plus size={18} strokeWidth={2.4} />}
-            </button>
-          )}
+          {library &&
+            (isScLibrary ? (
+              <SoundCloudDetailLibraryButton playlistId={library.playlistId.slice(3)} saved={library.saved} />
+            ) : (
+              <YouTubeDetailLibraryButton playlistId={library.playlistId} saved={library.saved} />
+            ))}
           {extra}
           {rightActions && <div className="flex items-center gap-2.5 md:ml-auto">{rightActions}</div>}
         </div>

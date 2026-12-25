@@ -16,6 +16,8 @@ import { PlaylistChoices } from '@/components/music/TrackMenu';
 import { prepareTracks, type ListContext } from '@/components/music/play';
 import { useSignedIn } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
+import { isSoundCloudKey } from '@/data/soundcloud/api';
+import { useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
 import {
   cancelAlbumDownload,
   collectionDownloadProgress,
@@ -197,9 +199,44 @@ function AlbumDownloadMenuRow({
   );
 }
 
+function YouTubeAddToPlaylistMenuRow({ onOpen }: { onOpen: () => void }) {
+  const signedIn = useSignedIn();
+  if (!signedIn) return null;
+  return (
+    <>
+      <MenuItem
+        icon={<AddToPlaylistIcon size={17} />}
+        trailing={<ChevronRight size={14} />}
+        onSelect={onOpen}
+      >
+        Add to playlist
+      </MenuItem>
+      <MenuSeparator />
+    </>
+  );
+}
+
+function SoundCloudAddToPlaylistMenuRow({ onOpen }: { onOpen: () => void }) {
+  const scSignedIn = useSoundCloudSignedIn();
+  if (!scSignedIn) return null;
+  return (
+    <>
+      <MenuItem
+        icon={<AddToPlaylistIcon size={17} />}
+        trailing={<ChevronRight size={14} />}
+        onSelect={onOpen}
+      >
+        Add to playlist
+      </MenuItem>
+      <MenuSeparator />
+    </>
+  );
+}
+
 function AlbumMenuItems({
   albumId,
   albumTitle,
+  shareLink,
   playableTracks,
   context,
   shareUrl,
@@ -207,17 +244,21 @@ function AlbumMenuItems({
 }: {
   albumId: string;
   albumTitle: string;
+  shareLink?: string | null;
   playableTracks: Track[];
   context: ListContext;
   shareUrl: string | null;
   onClose: () => void;
 }) {
   const [view, setView] = useState<'main' | 'playlists'>('main');
-  const signedIn = useSignedIn();
+  const isScCollection = albumId.startsWith('soundcloud:') || playableTracks.some((t) => isSoundCloudKey(t.videoId));
 
   const addableIds = useMemo(
-    () => playableTracks.map((t) => t.videoId).filter((id) => id && !id.startsWith('src:')),
-    [playableTracks],
+    () =>
+      playableTracks
+        .map((t) => t.videoId)
+        .filter((id) => Boolean(id) && (isScCollection ? isSoundCloudKey(id) : !id.startsWith('src:'))),
+    [playableTracks, isScCollection],
   );
 
   if (view === 'playlists') {
@@ -228,18 +269,12 @@ function AlbumMenuItems({
 
   return (
     <>
-      {signedIn && addableIds.length > 0 && (
-        <>
-          <MenuItem
-            icon={<AddToPlaylistIcon size={17} />}
-            trailing={<ChevronRight size={14} />}
-            onSelect={() => setView('playlists')}
-          >
-            Add to playlist
-          </MenuItem>
-          <MenuSeparator />
-        </>
-      )}
+      {addableIds.length > 0 &&
+        (isScCollection ? (
+          <SoundCloudAddToPlaylistMenuRow onOpen={() => setView('playlists')} />
+        ) : (
+          <YouTubeAddToPlaylistMenuRow onOpen={() => setView('playlists')} />
+        ))}
       <MenuItem
         icon={<PlayNextIcon size={17} />}
         disabled={playableTracks.length === 0}
@@ -269,14 +304,14 @@ function AlbumMenuItems({
         playableTracks={playableTracks}
         onClose={onClose}
       />
-      {shareUrl && (
+      {(shareLink || shareUrl) && (
         <>
           <MenuSeparator />
           <MenuItem
             icon={<ShareIcon size={17} />}
             onSelect={() => {
               onClose();
-              void copyText(shareUrl, 'Link copied');
+              void copyText(shareLink || shareUrl!, 'Link copied');
             }}
           >
             Share
@@ -294,6 +329,7 @@ function AlbumMenuItems({
 export function AlbumActions({
   albumId,
   albumTitle,
+  shareLink,
   tracks,
   context,
   sort,
@@ -310,6 +346,7 @@ export function AlbumActions({
 }: {
   albumId: string;
   albumTitle: string;
+  shareLink?: string | null;
   tracks: Track[];
   context: ListContext;
   sort: AlbumSortOrder;
@@ -502,6 +539,7 @@ export function AlbumActions({
           <AlbumMenuItems
             albumId={albumId}
             albumTitle={albumTitle}
+            shareLink={shareLink}
             playableTracks={playableTracks}
             context={context}
             shareUrl={shareUrl}

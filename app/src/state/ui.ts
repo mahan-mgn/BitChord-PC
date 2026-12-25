@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 export type SidePanel = 'up-next' | 'lyrics' | null;
-export type FullScreenPanel = 'lyrics' | 'queue' | null;
+export type FullScreenPanel = 'lyrics' | 'queue' | 'comments' | null;
 export type FullScreenTheme = 'simple' | 'glassy';
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type FullScreenPhase = 'closed' | 'opening' | 'open' | 'closing';
@@ -54,7 +54,7 @@ const FS_THEME_KEY = 'bitchord:fs-theme';
 
 function readInitialFsPanel(): FullScreenPanel {
   const saved = localStorage.getItem(FS_PANEL_KEY);
-  return saved === 'lyrics' || saved === 'queue' ? saved : null;
+  return saved === 'lyrics' || saved === 'queue' || saved === 'comments' ? saved : null;
 }
 
 function readInitialFsTheme(): FullScreenTheme {

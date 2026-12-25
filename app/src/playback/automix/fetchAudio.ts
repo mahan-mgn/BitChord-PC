@@ -346,6 +346,43 @@ export async function fetchTrackAudio(
     const local = await fetchLocalTrackAudio(videoId, signal, onProgress);
     if (local) return local;
   }
+  if (isAddonKey(videoId)) {
+    const resolved = await streamForKey(videoId, { forDownload: true });
+    if (!resolved) throw new Error(`No stream available for ${videoId}`);
+    if (resolved.transport === 'hls' || resolved.transport === 'dash') {
+      const assembled = await fetchManifestAudio(
+        resolved.url,
+        resolved.transport,
+        resolved.format.codec,
+        (fraction) => onProgress?.(Math.round(fraction * 100), 100),
+        signal,
+      );
+      const ab = assembled.bytes.buffer.slice(
+        assembled.bytes.byteOffset,
+        assembled.bytes.byteOffset + assembled.bytes.byteLength,
+      ) as ArrayBuffer;
+      return {
+        bytes: ab,
+        musicVideo: false,
+        mime: assembled.ext === 'flac' ? 'audio/flac' : 'audio/mp4',
+      };
+    }
+    const res = await fetch(proxied(resolved.url), { signal, credentials: 'omit' });
+    if (!res.ok) throw new Error(`audio fetch HTTP ${res.status}`);
+    const bytes = await res.arrayBuffer();
+    onProgress?.(bytes.byteLength, bytes.byteLength);
+    return {
+      bytes,
+      musicVideo: false,
+      mime:
+        res.headers.get('content-type') ||
+        (resolved.format.codec === 'aac'
+          ? 'audio/mp4'
+          : resolved.format.codec === 'opus'
+            ? 'audio/webm'
+            : 'audio/mpeg'),
+    };
+  }
   const skipUnsigned = new Set<PlayerClientName>();
   const skipSigned = new Set<PlayerClientName>();
   const resolved = await resolveDirectOrSabr(videoId, undefined, premium, preferM4a, maxBitrate, skipUnsigned, skipSigned);

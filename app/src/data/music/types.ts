@@ -4,7 +4,18 @@
  * a YouTube.js node directly.
  */
 
-export type ItemKind = 'song' | 'video' | 'album' | 'playlist' | 'spotify-playlist' | 'artist' | 'episode' | 'podcast' | 'unknown';
+export type ItemKind =
+  | 'song'
+  | 'video'
+  | 'album'
+  | 'playlist'
+  | 'spotify-playlist'
+  | 'soundcloud-playlist'
+  | 'soundcloud-artist'
+  | 'artist'
+  | 'episode'
+  | 'podcast'
+  | 'unknown';
 
 export interface ArtistRef {
   name: string;
@@ -34,6 +45,8 @@ export interface MusicItem {
   wide: boolean;
   durationSec: number | null;
   explicit: boolean;
+  /** True when the track only has a 30-second snipped preview stream (e.g. SoundCloud Go+). */
+  preview?: boolean;
 }
 
 /** How a shelf lays out (report §2 shelf types). */
@@ -62,6 +75,8 @@ export interface Track {
   album: AlbumRef | null;
   durationSec: number | null;
   explicit: boolean;
+  /** True when the track only has a 30-second snipped preview stream (e.g. SoundCloud Go+). */
+  preview?: boolean;
   thumbnail: string | null;
   /** The album track number, when the list is an album. */
   index: number | null;

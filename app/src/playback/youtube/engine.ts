@@ -22,6 +22,8 @@ import {
 import { isLossless, summary } from '@/addons/format';
 import { mimeTypeFor, MEDIA_SCHEME, proxied } from '@/addons/media';
 import { addonStreamFor, clearAddonLookups, isAddonKey, streamForKey, type ResolvedAddonStream } from '@/addons/resolve';
+import { getSoundCloudTrackMeta, isSoundCloudKey, SOUNDCLOUD_CONFIG_ID } from '@/data/soundcloud/api';
+import { ranked, sharesArtist } from '@/data/match/trackMatcher';
 import { activeAddons, ensureAddonsLoaded, lengthSlackSec, useAddons } from '@/addons/store';
 import {
   allowUpgrades,
@@ -487,16 +489,28 @@ export class YouTubeEngine {
       // Tear down any previous native local file before re-attaching Shaka MSE to this.audio.
       this.clearLocalAudio();
       const player = await this.ensurePlayer();
-      // An addon row the listener picked: its own stream, nothing else to fall back to.
+      // An addon row the listener picked: its own stream, nothing else to fall back to
+      // (unless SoundCloud 30s Go+ preview auto-match is enabled).
       if (isAddonKey(videoId)) {
         const resolved = await timed('addon stream', videoId, () => streamForKey(videoId));
         this.checkCurrent(generation);
+        const scPreview =
+          isSoundCloudKey(videoId) &&
+          useAddons.getState().soundCloudAutoMatchPreviews &&
+          !youtubeOnly &&
+          Boolean(meta?.title) &&
+          (!resolved || Boolean(resolved.snipped) || Boolean(getSoundCloudTrackMeta(videoId)?.snipped));
+        if (scPreview && meta) {
+          const fallback = await this.resolveSoundCloudPreviewFallback(player, videoId, meta, startSec, autoplay, generation);
+          if (fallback) return fallback;
+        }
         if (!resolved) throw new UnplayableError('The addon has no stream for this track');
         return await this.startAddonStream(player, videoId, resolved, meta, startSec, autoplay, generation, allowExclusive);
       }
       // A YouTube Music track: its addon copy is looked for from the start
       // (SourceResolver). A track put back on YouTube's own copy isn't.
-      const lookup = meta && config.desktop && !youtubeOnly && !isVideo && !isPinned(videoId) ? this.lookUp(meta) : null;
+      const scMatchEnabled = useAddons.getState().soundCloudEnabled && useAddons.getState().soundCloudMatchTracks;
+      const lookup = meta && (config.desktop || scMatchEnabled) && !youtubeOnly && !isVideo && !isPinned(videoId) ? this.lookUp(meta) : null;
       const exclusiveRequested = allowExclusive ? await isExclusiveAudioRequested() : false;
       this.checkCurrent(generation);
       const direct = useAddons.getState().directSourceStream && !inParty;
@@ -685,6 +699,77 @@ export class YouTubeEngine {
         return lookup.value;
       });
     return lookup;
+  }
+
+  private async resolveSoundCloudPreviewFallback(
+    player: shaka.Player,
+    originalVideoId: string,
+    meta: TrackMeta,
+    startSec: number,
+    autoplay: boolean,
+    generation: number,
+  ): Promise<LoadedTrack | null> {
+    const abort = new AbortController();
+    this.trackAbort = abort;
+    // 1. Try enabled addons (excluding SoundCloud itself) when running on desktop.
+    if (config.desktop) {
+      const addonMatch = await addonStreamFor(targetOf(meta), abort.signal, { exclude: SOUNDCLOUD_CONFIG_ID }).catch(() => null);
+      this.checkCurrent(generation);
+      if (addonMatch && !addonMatch.snipped) {
+        try {
+          const loaded = await this.startAddonStream(player, originalVideoId, addonMatch, meta, startSec, autoplay, generation);
+          trackLog.i(`preview fallback: '${meta.title}' served by ${addonMatch.sourceName}`, originalVideoId);
+          return loaded;
+        } catch (error) {
+          if (error instanceof SupersededError) throw error;
+          trackLog.w(`preview fallback addon failed: ${describe(error)}`, originalVideoId);
+        }
+      }
+    }
+    // 2. Fallback to YouTube Music search match (strict artist match + ranked).
+    try {
+      const { searchSongs } = await import('@/data/music/api');
+      const query = [meta.artist, meta.title].filter(Boolean).join(' ').trim();
+      if (!query) return null;
+      const songs = await searchSongs(query);
+      this.checkCurrent(generation);
+      const target = targetOf(meta);
+      let candidates = ranked(
+        songs.map((s) => ({
+          title: s.title,
+          artist: s.artists.map((a) => a.name).join(', '),
+          album: s.album?.name ?? null,
+          durationSec: s.durationSec,
+          row: s,
+        })),
+        target,
+      ).map((m) => m.row);
+      if (meta.artist) {
+        candidates = candidates.filter((s) => sharesArtist(meta.artist, s.artists.map((a) => a.name).join(', ')));
+      }
+      const match = candidates[0];
+      if (!match) return null;
+
+      this.yt ??= await timed('InnerTube session', originalVideoId, getInnertube);
+      this.checkCurrent(generation);
+      const resolvedYt = await timed('player request', match.videoId, () => resolvePlayer(this.yt!, match.videoId, new Set(), false));
+      this.checkCurrent(generation);
+      this.proxyMedia = false;
+      this.addonPlaying = null;
+      const loaded = await this.startStream(player, resolvedYt, startSec, autoplay, generation);
+      trackLog.i(`preview fallback: '${meta.title}' served by YouTube Music (${match.videoId})`, originalVideoId);
+      return {
+        ...loaded,
+        videoId: originalVideoId,
+        title: meta.title || loaded.title,
+        author: meta.artist || loaded.author,
+        client: 'YouTube Music (full match)',
+      };
+    } catch (error) {
+      if (error instanceof SupersededError) throw error;
+      trackLog.w(`preview fallback YouTube failed: ${describe(error)}`, originalVideoId);
+      return null;
+    }
   }
 
   /** Ends whatever the last track was still looking for. */
@@ -1183,7 +1268,8 @@ export class YouTubeEngine {
 
     const length = Number.isFinite(this.audio.duration) && this.audio.duration > 0 ? this.audio.duration : player.seekRange().end;
     const expected = meta?.durationSec ?? resolved.durationSec;
-    if (expected && length > 0 && length < expected - lengthSlackSec()) {
+    const allowExplicitPreview = isAddonKey(key) && Boolean(resolved.snipped);
+    if (!allowExplicitPreview && expected && length > 0 && length < expected - lengthSlackSec()) {
       await player.unload();
       throw new Error(`the stream is ${Math.round(length)}s, too short for a ${expected}s recording (a preview?)`);
     }

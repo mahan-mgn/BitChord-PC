@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { AlertCircle, ChevronLeft, ChevronRight, Minus, MoreHorizontal, Plus } from 'lucide-react';
+import { AlertCircle, ChevronLeft, ChevronRight, Link2, ListMusic, Minus, MoreHorizontal, Plus, Repeat2, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
@@ -48,6 +48,16 @@ import {
   useSignedIn,
 } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
+import { getSoundCloudTrackMeta, isSoundCloudKey, soundCloudTrackIdOf } from '@/data/soundcloud/api';
+import {
+  useCreateSoundCloudPlaylist,
+  useSetSoundCloudTrackLike,
+  useSetSoundCloudTrackRepost,
+  useSoundCloudLibraryState,
+  useSoundCloudPlaylists,
+  useUpdateSoundCloudPlaylistTracks,
+} from '@/data/soundcloud/queries';
+import { useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
 import { ensureAddonsLoaded, useAddons } from '@/addons/store';
 import { useUpgrades } from '@/addons/upgrade';
 import { config } from '@/config';
@@ -91,7 +101,7 @@ import { ArtistChoices } from './ArtistChoices';
 import { describeStream } from '@/shell/NerdStats';
 import { albumPageFor, artistPageFor } from '@/shell/nowPlayingLinks';
 import { openSongInfo } from '@/shell/SongInfoDialog';
-import { convertVersion, revertToOriginal, upgradeQuality, usePlayer } from '@/state/player';
+import { convertVersion, getAudio, getPlayhead, revertToOriginal, upgradeQuality, usePlayer } from '@/state/player';
 import { copyText, toast } from '@/state/toast';
 import { useUi } from '@/state/ui';
 
@@ -99,8 +109,150 @@ export type TrackMenuVariant = 'outside' | 'now-playing';
 
 const isAddonKey = (videoId: string) => videoId.startsWith('src:');
 
-/** The link YouTube Music's own Share gives. */
-const shareUrl = (videoId: string) => `https://music.youtube.com/watch?v=${videoId}`;
+/** The link YouTube Music's or SoundCloud's Share gives. */
+const shareUrl = (videoId: string): string => {
+  if (isSoundCloudKey(videoId)) {
+    const id = soundCloudTrackIdOf(videoId)!;
+    return getSoundCloudTrackMeta(videoId)?.permalinkUrl ?? `https://soundcloud.com/tracks/${id}`;
+  }
+  return `https://music.youtube.com/watch?v=${videoId}`;
+};
+
+export function formatTimestampTag(positionSec: number): string {
+  const sec = Math.max(0, Math.floor(positionSec));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export function soundCloudTimestampUrl(videoId: string, positionSec: number): string {
+  return `${shareUrl(videoId)}#t=${formatTimestampTag(positionSec)}`;
+}
+
+function CopyTimestampMenuItem({ track, onClose }: { track: Track; onClose: () => void }) {
+  const isCurrent = usePlayer((s) => s.nowPlaying?.videoId === track.videoId);
+  if (!isCurrent || !isSoundCloudKey(track.videoId)) return null;
+  const position = getPlayhead()?.sec ?? getAudio()?.currentTime ?? 0;
+  if (position < 1) return null;
+  const tag = formatTimestampTag(position);
+  return (
+    <MenuItem
+      icon={<Link2 size={17} />}
+      onSelect={() => {
+        onClose();
+        void copyText(soundCloudTimestampUrl(track.videoId, position), `Link at ${tag} copied`);
+      }}
+    >
+      Copy link at {tag}
+    </MenuItem>
+  );
+}
+
+function SoundCloudPlaylistChoices({
+  trackIds,
+  onDone,
+  onBack,
+}: {
+  trackIds: string[];
+  onDone: () => void;
+  onBack: () => void;
+}) {
+  const playlists = useSoundCloudPlaylists();
+  const libraryState = useSoundCloudLibraryState();
+  const updateTracks = useUpdateSoundCloudPlaylistTracks();
+  const createPlaylist = useCreateSoundCloudPlaylist();
+  const [creating, setCreating] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const count = trackIds.length;
+  const ownedSet = new Set(libraryState.data?.ownedPlaylistIds ?? []);
+  const editable = (playlists.data ?? []).filter(
+    (p) => p.id !== 'likes' && (ownedSet.size === 0 || ownedSet.has(p.id)),
+  );
+
+  return (
+    <>
+      <MenuItem icon={<ChevronLeft size={14} />} onSelect={onBack}>
+        Back
+      </MenuItem>
+      <MenuSeparator />
+      <MenuHeader>Add to SoundCloud Playlist</MenuHeader>
+      {!creating ? (
+        <MenuItem icon={<Plus size={15} />} onSelect={() => setCreating(true)}>
+          New Playlist…
+        </MenuItem>
+      ) : (
+        <form
+          className="flex items-center gap-1.5 px-2 py-1.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const title = newTitle.trim();
+            if (!title || createPlaylist.isPending) return;
+            createPlaylist.mutate(
+              { title, sharing: 'public', trackIds },
+              {
+                onSuccess: () => {
+                  toast(`Created “${title}”`);
+                  onDone();
+                },
+                onError: () => toast('Couldn’t create SoundCloud playlist'),
+              },
+            );
+          }}
+        >
+          <input
+            type="text"
+            value={newTitle}
+            onChange={(e) => setNewTitle(e.target.value)}
+            placeholder="Playlist title"
+            autoFocus
+            className="min-w-0 flex-1 rounded-[7px] border border-quaternary bg-quinary px-2 py-1 type-caption-1 text-primary outline-none placeholder:text-tertiary"
+          />
+          <button
+            type="submit"
+            disabled={!newTitle.trim() || createPlaylist.isPending}
+            className="rounded-[7px] bg-key px-2.5 py-1 type-caption-1 font-semibold text-white disabled:opacity-40"
+          >
+            Add
+          </button>
+        </form>
+      )}
+      {playlists.isPending && (
+        <MenuItem disabled onSelect={() => {}}>
+          Loading…
+        </MenuItem>
+      )}
+      {playlists.isError && (
+        <MenuItem disabled onSelect={() => {}}>
+          Couldn’t load your playlists
+        </MenuItem>
+      )}
+      {editable.length === 0 && !playlists.isPending && (
+        <MenuItem disabled onSelect={() => {}}>
+          No owned playlists yet
+        </MenuItem>
+      )}
+      {editable.map((pl) => (
+        <MenuItem
+          key={pl.id}
+          onSelect={() => {
+            updateTracks.mutate(
+              { playlistId: pl.id, addTrackIds: trackIds },
+              {
+                onSuccess: () =>
+                  toast(count > 1 ? `Added ${count} tracks to ${pl.title}` : `Added to ${pl.title}`),
+                onError: () => toast(`Couldn’t add to ${pl.title}`),
+              },
+            );
+            onDone();
+          }}
+        >
+          {pl.title}
+        </MenuItem>
+      ))}
+    </>
+  );
+}
 
 export function PlaylistChoices({
   videoId,
@@ -111,10 +263,18 @@ export function PlaylistChoices({
   onDone: () => void;
   onBack: () => void;
 }) {
-  const firstId = Array.isArray(videoId) ? (videoId[0] ?? '') : videoId;
-  const options = usePlaylistOptions(firstId, Boolean(firstId));
+  const list = Array.isArray(videoId) ? videoId : [videoId];
+  const firstId = list[0] ?? '';
+  const isSc = isSoundCloudKey(firstId);
+  const scTrackIds = list.map(soundCloudTrackIdOf).filter((id): id is string => Boolean(id));
+  const options = usePlaylistOptions(isSc ? '' : firstId, !isSc && Boolean(firstId));
   const add = useAddToPlaylist();
-  const count = Array.isArray(videoId) ? videoId.length : 1;
+  const count = list.length;
+
+  if (isSc && scTrackIds.length > 0) {
+    return <SoundCloudPlaylistChoices trackIds={scTrackIds} onDone={onDone} onBack={onBack} />;
+  }
+
   return (
     <>
       <MenuItem icon={<ChevronLeft size={14} />} onSelect={onBack}>
@@ -371,8 +531,60 @@ function LyricsOffsetChoices({ onBack }: { onBack: () => void }) {
   );
 }
 
+function SoundCloudQuickActionsGroup({ track }: { track: Track }) {
+  const scId = soundCloudTrackIdOf(track.videoId)!;
+  const scSignedIn = useSoundCloudSignedIn();
+  const libraryState = useSoundCloudLibraryState();
+  const setLike = useSetSoundCloudTrackLike();
+  const setRepost = useSetSoundCloudTrackRepost();
+  const liked = (libraryState.data?.likedTrackIds ?? []).includes(scId);
+  const reposted = (libraryState.data?.repostedTrackIds ?? []).includes(scId);
+
+  return (
+    <MenuQuickActions>
+      {scSignedIn && (
+        <MenuQuickAction
+          icon={liked ? <LikeFilledIcon size={20} /> : <LikeIcon size={20} />}
+          label={liked ? 'Liked' : 'Like'}
+          active={liked}
+          disabled={libraryState.isPending || setLike.isPending}
+          onSelect={() =>
+            setLike.mutate(
+              { trackId: scId, liked: !liked },
+              { onError: () => toast('Couldn’t update SoundCloud likes') },
+            )
+          }
+        />
+      )}
+      {scSignedIn && (
+        <MenuQuickAction
+          icon={<Repeat2 size={20} strokeWidth={2.2} />}
+          label={reposted ? 'Reposted' : 'Repost'}
+          active={reposted}
+          disabled={libraryState.isPending || setRepost.isPending}
+          onSelect={() =>
+            setRepost.mutate(
+              { trackId: scId, reposted: !reposted },
+              { onError: () => toast('Couldn’t update SoundCloud reposts') },
+            )
+          }
+        />
+      )}
+      <MenuQuickAction
+        icon={<ShareIcon size={20} />}
+        label="Share"
+        onSelect={() => void copyText(shareUrl(track.videoId), 'Link copied')}
+      />
+    </MenuQuickActions>
+  );
+}
+
 function QuickActionsGroup({ track, signedIn, nowPlaying }: { track: Track; signedIn: boolean; nowPlaying: boolean }) {
+  if (isSoundCloudKey(track.videoId)) {
+    return <SoundCloudQuickActionsGroup track={track} />;
+  }
   const ownSong = !isAddonKey(track.videoId);
+  const canShare = ownSong;
   const status = useLikeStatus(signedIn && ownSong ? track.videoId : null);
   const setLiked = useSetLiked();
   const setDisliked = useSetDisliked();
@@ -417,7 +629,7 @@ function QuickActionsGroup({ track, signedIn, nowPlaying }: { track: Track; sign
       <MenuQuickAction
         icon={<ShareIcon size={20} />}
         label="Share"
-        disabled={!ownSong}
+        disabled={!canShare}
         onSelect={() => void copyText(shareUrl(track.videoId), 'Link copied')}
       />
     </MenuQuickActions>
@@ -620,6 +832,57 @@ function DownloadMenuRow({ track, onClose }: { track: Track; onClose: () => void
   );
 }
 
+function SoundCloudTrackPlaylistGroup({
+  track,
+  scId,
+  nowPlaying,
+  onOpenPlaylists,
+  onClose,
+}: {
+  track: Track;
+  scId: string | null;
+  nowPlaying: boolean;
+  onOpenPlaylists: () => void;
+  onClose: () => void;
+}) {
+  const scSignedIn = useSoundCloudSignedIn();
+  const updateScPlaylistTracks = useUpdateSoundCloudPlaylistTracks();
+  const removal = !nowPlaying && scSignedIn ? (track.removal ?? null) : null;
+  if (!scSignedIn && !removal) return null;
+
+  return (
+    <>
+      <MenuSeparator />
+      {scSignedIn && (
+        <MenuItem
+          icon={<AddToPlaylistIcon size={17} />}
+          trailing={<ChevronRight size={14} />}
+          onSelect={onOpenPlaylists}
+        >
+          Add to playlist
+        </MenuItem>
+      )}
+      {removal && scId && removal.playlistId.startsWith('sc:') && (
+        <MenuItem
+          icon={<RemoveFromPlaylistIcon size={17} />}
+          onSelect={() => {
+            onClose();
+            updateScPlaylistTracks.mutate(
+              { playlistId: removal.playlistId.slice(3), removeTrackId: scId },
+              {
+                onSuccess: () => toast('Removed from playlist'),
+                onError: () => toast('Couldn’t remove it from the playlist'),
+              },
+            );
+          }}
+        >
+          Remove from this playlist
+        </MenuItem>
+      )}
+    </>
+  );
+}
+
 function TrackMenuItems({
   track,
   variant,
@@ -675,16 +938,25 @@ function TrackMenuItems({
 
   const { playNext, addToQueue, startRadio } = usePlayer.getState();
   const nowPlaying = variant === 'now-playing';
-  const isAddonTrack = isAddonKey(track.videoId);
-  const removal = !nowPlaying && signedIn && !isAddonTrack ? (track.removal ?? null) : null;
+  const isSoundCloudTrack = isSoundCloudKey(track.videoId);
+  const isAddonTrack = isAddonKey(track.videoId) && !isSoundCloudTrack;
+  const scId = soundCloudTrackIdOf(track.videoId);
+  const removal = !nowPlaying && signedIn && !isAddonTrack && !isSoundCloudTrack ? (track.removal ?? null) : null;
   const historyToken =
-    !nowPlaying && signedIn && !isAddonTrack && (track.historyToken ?? null) && (!source || source.type === 'library')
+    !nowPlaying && signedIn && !isAddonTrack && !isSoundCloudTrack && (track.historyToken ?? null) && (!source || source.type === 'library')
       ? track.historyToken!
       : null;
-  const showPlaylistGroup = (signedIn && !isAddonTrack) || !!removal;
-  const artistNames = artistTarget?.artists.map((a) => a.name).join(', ') ?? '';
-  const showAlbum = !isAddonTrack && Boolean(track.album?.id || track.album?.name || nowPlaying);
-  const showArtist = !isAddonTrack && artistTarget !== null;
+  const showPlaylistGroup = !isSoundCloudTrack && ((signedIn && !isAddonTrack) || !!removal);
+  const artistNames =
+    artistTarget?.artists.map((a) => a.name).join(', ') ??
+    track.artists
+      .map((a) => a.name)
+      .filter(Boolean)
+      .join(', ');
+  const showAlbum = isSoundCloudTrack
+    ? Boolean(track.album?.id)
+    : !isAddonTrack && Boolean(track.album?.id || track.album?.name || nowPlaying);
+  const showArtist = !isAddonTrack && (isSoundCloudTrack ? track.artists.length > 0 : artistTarget !== null);
   const fallbackQuery = [track.title, artistNames].filter(Boolean).join(' ');
 
   return (
@@ -693,36 +965,46 @@ function TrackMenuItems({
 
       {nowPlaying && <NowPlayingItems track={track} onClose={onClose} />}
 
-      {showPlaylistGroup && (
-        <>
-          <MenuSeparator />
-          {signedIn && !isAddonTrack && (
-            <MenuItem
-              icon={<AddToPlaylistIcon size={17} />}
-              trailing={<ChevronRight size={14} />}
-              onSelect={() => setView('playlists')}
-            >
-              Add to playlist
-            </MenuItem>
-          )}
-          {removal && (
-            <MenuItem
-              icon={<RemoveFromPlaylistIcon size={17} />}
-              onSelect={() => {
-                onClose();
-                removeFromPlaylist.mutate(
-                  { playlistId: removal.playlistId, videoId: track.videoId, setVideoId: removal.setVideoId },
-                  {
-                    onSuccess: () => toast('Removed from playlist'),
-                    onError: () => toast('Couldn’t remove it from the playlist'),
-                  },
-                );
-              }}
-            >
-              Remove from this playlist
-            </MenuItem>
-          )}
-        </>
+      {isSoundCloudTrack ? (
+        <SoundCloudTrackPlaylistGroup
+          track={track}
+          scId={scId}
+          nowPlaying={nowPlaying}
+          onOpenPlaylists={() => setView('playlists')}
+          onClose={onClose}
+        />
+      ) : (
+        showPlaylistGroup && (
+          <>
+            <MenuSeparator />
+            {signedIn && !isAddonTrack && (
+              <MenuItem
+                icon={<AddToPlaylistIcon size={17} />}
+                trailing={<ChevronRight size={14} />}
+                onSelect={() => setView('playlists')}
+              >
+                Add to playlist
+              </MenuItem>
+            )}
+            {removal && (
+              <MenuItem
+                icon={<RemoveFromPlaylistIcon size={17} />}
+                onSelect={() => {
+                  onClose();
+                  removeFromPlaylist.mutate(
+                    { playlistId: removal.playlistId, videoId: track.videoId, setVideoId: removal.setVideoId },
+                    {
+                      onSuccess: () => toast('Removed from playlist'),
+                      onError: () => toast('Couldn’t remove it from the playlist'),
+                    },
+                  );
+                }}
+              >
+                Remove from this playlist
+              </MenuItem>
+            )}
+          </>
+        )
       )}
 
       <MenuSeparator />
@@ -735,6 +1017,14 @@ function TrackMenuItems({
           }}
         >
           Start radio
+        </MenuItem>
+      )}
+      {isSoundCloudTrack && scId && (
+        <MenuItem
+          icon={<ListMusic size={17} />}
+          onSelect={() => go(async () => `/soundcloud/related/${encodeURIComponent(scId)}`)}
+        >
+          Related tracks
         </MenuItem>
       )}
       <MenuItem icon={<PlayNextIcon size={17} />} onSelect={() => (onClose(), playNext([track]), toast('Playing next'))}>
@@ -785,9 +1075,18 @@ function TrackMenuItems({
           Open artist
         </MenuItem>
       )}
+      <CopyTimestampMenuItem track={track} onClose={onClose} />
       <MenuItem icon={<InfoIcon size={17} />} onSelect={() => (onClose(), openSongInfo(track))}>
         Song Info
       </MenuItem>
+      {isSoundCloudTrack && scId && (
+        <MenuItem
+          icon={<Sparkles size={17} />}
+          onSelect={() => go(async () => `/soundcloud/track/${encodeURIComponent(scId)}`)}
+        >
+          Behind this track
+        </MenuItem>
+      )}
 
       {nowPlaying && (
         <>

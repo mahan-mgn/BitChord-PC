@@ -1,5 +1,10 @@
 import { collect, fetchAlbum, fetchTrackLinks, runsText, type Raw } from '@/data/music/api';
 import type { Track } from '@/data/music/types';
+import {
+  fetchSoundCloudTrackDetails,
+  getSoundCloudTrackMeta,
+  soundCloudTrackIdOf,
+} from '@/data/soundcloud/api';
 import { getMusicClient } from '@/playback/youtube/innertube';
 
 export interface SongCredit {
@@ -298,6 +303,62 @@ async function fetchYtmCredits(videoId: string): Promise<SongCredit[]> {
 
 /** Loads Android-parity Song Info metadata for one track (views, likes, comments, release date/year, album, credits). */
 export async function fetchSongInfo(videoId: string, track: Track): Promise<SongInfoData> {
+  const scId = soundCloudTrackIdOf(videoId);
+  if (scId) {
+    const cached = getSoundCloudTrackMeta(videoId);
+    let sc = cached;
+    let failed = false;
+    try {
+      sc = await fetchSoundCloudTrackDetails(scId);
+    } catch {
+      failed = !cached;
+    }
+    if (!sc) {
+      return {
+        album: track.album?.name ?? null,
+        releaseYear: null,
+        releaseDate: null,
+        views: null,
+        likes: null,
+        comments: null,
+        credits: [],
+        failed,
+      };
+    }
+    const releaseDate = sc.releaseDate ? sc.releaseDate.slice(0, 10) : null;
+    const yearMatch = sc.releaseDate ? /\b(?:19|20)\d{2}\b/.exec(sc.releaseDate) : null;
+    const credits: SongCredit[] = [];
+    if (sc.repostsCount != null) {
+      const text = compactCount(String(sc.repostsCount));
+      credits.push({ role: 'Reposts', names: [text], text });
+    }
+    if (sc.genre) credits.push({ role: 'Genre', names: [sc.genre], text: sc.genre });
+    if (sc.labelName) credits.push({ role: 'Label', names: [sc.labelName], text: sc.labelName });
+    if (sc.bpm != null) {
+      const text = String(Math.round(sc.bpm));
+      credits.push({ role: 'BPM', names: [text], text });
+    }
+    if (sc.license) credits.push({ role: 'License', names: [sc.license], text: sc.license });
+    if (sc.tagList) {
+      const tags = (sc.tagList.match(/"[^"]+"|\S+/g) ?? [])
+        .map((t) => t.replace(/^"|"$/g, '').trim())
+        .filter(Boolean)
+        .slice(0, 8);
+      if (tags.length) credits.push({ role: 'Tags', names: tags, text: tags.join(', ') });
+    }
+
+    return {
+      album: sc.labelName ?? sc.genre ?? track.album?.name ?? null,
+      releaseYear: yearMatch ? yearMatch[0] : null,
+      releaseDate,
+      views: sc.playbackCount != null ? String(sc.playbackCount) : null,
+      likes: sc.likesCount != null ? compactCount(String(sc.likesCount)) : null,
+      comments: sc.commentCount != null ? compactCount(String(sc.commentCount)) : null,
+      credits,
+      failed,
+    };
+  }
+
   if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
     return {
       album: track.album?.name ?? null,

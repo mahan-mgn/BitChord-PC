@@ -1,10 +1,17 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { DetectedExtension } from '@bitchord/shared/bridge';
+import {
+  isSoundCloudKey,
+  recordSoundCloudPlay,
+  soundCloudTrackIdOf,
+} from '@/data/soundcloud/api';
 import { getBridge } from '@/extension/bridge';
 import { extensionQueryKey } from '@/extension/useExtension';
+import { soundCloudSupported } from '@/extension/useSoundCloudAuth';
 import { ensureYtAuth } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
+import type { QueueSource } from '@/playback/queue/timeline';
 import { getAudio, isRestoredPlayback, onTrackEnded, usePlayer } from '@/state/player';
 import { getActiveExclusivePlayheadSec } from '@/playback/exclusiveTransport';
 import { getSignedInnertube } from './youtube/innertube';
@@ -40,6 +47,7 @@ const DEFAULT_ATR_SEC = 5;
 const OPEN_ATTEMPTS = 3;
 const OPEN_RETRY_MS = 2_000;
 const SAMPLE_MS = 5_000;
+const SC_MIN_PLAY_MS = 1_000;
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const CPN_ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_';
 
@@ -148,6 +156,65 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let session: Session | null = null;
 let opening: string | null = null;
+let scSession: { videoId: string; recorded: boolean } | null = null;
+let scTimer: ReturnType<typeof setTimeout> | null = null;
+let scRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+function soundCloudContextUrn(source?: QueueSource | null): string | null {
+  if (!source?.id?.startsWith('soundcloud:')) return null;
+  const raw = source.id.slice('soundcloud:'.length);
+  if (source.type === 'playlist') {
+    if (!raw || raw === 'likes') return null;
+    if (raw.startsWith('soundcloud:')) return raw;
+    if (/^\d+$/.test(raw)) return `soundcloud:playlists:${raw}`;
+    return null;
+  }
+  if (source.type === 'artist' && /^\d+$/.test(raw)) {
+    return `soundcloud:users:${raw}`;
+  }
+  return null;
+}
+
+function clearSoundCloudTimer(): void {
+  if (scTimer !== null) {
+    clearTimeout(scTimer);
+    scTimer = null;
+  }
+}
+
+function closeSoundCloud(): void {
+  clearSoundCloudTimer();
+  scSession = null;
+}
+
+async function flushSoundCloudPlay(videoId: string): Promise<void> {
+  if (scSession?.videoId !== videoId || scSession.recorded) return;
+  const state = usePlayer.getState();
+  if (state.nowPlaying?.videoId !== videoId || state.status !== 'playing') return;
+  if (getAudio()?.ended || isRestoredPlayback() || !useHistorySettings.getState().share) return;
+  const trackId = soundCloudTrackIdOf(videoId);
+  if (!trackId) return;
+
+  scSession.recorded = true;
+  const contextUrn = soundCloudContextUrn(state.queue?.[state.index]?.source);
+  for (let attempt = 1; attempt <= OPEN_ATTEMPTS; attempt++) {
+    if (scSession?.videoId !== videoId) return;
+    try {
+      const res = await recordSoundCloudPlay(trackId, contextUrn);
+      if (!res.ok || scSession?.videoId !== videoId) return;
+      trackLog.i(`history: SoundCloud play registered for ${trackId}`);
+      if (scRefreshTimer !== null) clearTimeout(scRefreshTimer);
+      scRefreshTimer = setTimeout(() => {
+        scRefreshTimer = null;
+        void queryClient.invalidateQueries({ queryKey: ['soundcloud', 'library', 'history'] });
+      }, 1_500);
+      return;
+    } catch (error) {
+      trackLog.w(`history: SoundCloud play ${trackId} failed (attempt ${attempt}/${OPEN_ATTEMPTS}): ${String(error)}`);
+      if (attempt < OPEN_ATTEMPTS) await sleep(OPEN_RETRY_MS);
+    }
+  }
+}
 
 async function open(videoId: string): Promise<void> {
   for (let attempt = 1; attempt <= OPEN_ATTEMPTS; attempt++) {
@@ -207,6 +274,7 @@ function sample(): void {
   const { nowPlaying, status } = usePlayer.getState();
   const videoId = nowPlaying?.videoId ?? null;
   if (session && session.videoId !== videoId) close();
+  if (scSession && scSession.videoId !== videoId) closeSoundCloud();
   if (!videoId) return;
   if (status === 'paused') {
     if (session && session.videoId === videoId) {
@@ -214,9 +282,31 @@ function sample(): void {
       if (sec !== undefined) session.heard = Math.max(session.heard, sec);
       void flush(session, session.heard);
     }
+    if (scSession && scSession.videoId === videoId && !scSession.recorded) {
+      closeSoundCloud();
+    }
     return;
   }
   if (status !== 'playing') return;
+
+  if (isSoundCloudKey(videoId)) {
+    if (scSession?.videoId === videoId) return;
+    const currentAudio = getAudio();
+    if (currentAudio?.ended || isRestoredPlayback()) return;
+    if (!useHistorySettings.getState().share || !soundCloudSupported()) return;
+    scSession = { videoId, recorded: false };
+    const elapsedMs = Math.max(0, (readSec() ?? 0) * 1_000);
+    const waitMs = Math.max(0, SC_MIN_PLAY_MS - elapsedMs);
+    if (waitMs === 0) {
+      void flushSoundCloudPlay(videoId);
+    } else {
+      scTimer = setTimeout(() => {
+        scTimer = null;
+        void flushSoundCloudPlay(videoId);
+      }, waitMs);
+    }
+    return;
+  }
 
   if (!session) {
     const currentAudio = getAudio();
@@ -257,6 +347,7 @@ export function startHistoryReporting(): () => void {
     if (!state.share) {
       session = null;
       opening = null;
+      closeSoundCloud();
     }
   });
   // Played to the end: closed here, as the phone's track transition closes it. A repeat-one
@@ -266,6 +357,7 @@ export function startHistoryReporting(): () => void {
     const sec = readSec();
     if (session && sec !== undefined) session.heard = Math.max(session.heard, sec);
     close();
+    closeSoundCloud();
   });
   const timer = setInterval(sample, SAMPLE_MS);
   const onHide = () => {
@@ -275,6 +367,7 @@ export function startHistoryReporting(): () => void {
     const sec = readSec();
     if (session && sec !== undefined) session.heard = Math.max(session.heard, sec);
     close();
+    closeSoundCloud();
   };
   document.addEventListener('visibilitychange', onHide);
   window.addEventListener('beforeunload', onUnload);
@@ -283,8 +376,13 @@ export function startHistoryReporting(): () => void {
     offSettings();
     offEnded();
     clearInterval(timer);
+    if (scRefreshTimer !== null) {
+      clearTimeout(scRefreshTimer);
+      scRefreshTimer = null;
+    }
     document.removeEventListener('visibilitychange', onHide);
     window.removeEventListener('beforeunload', onUnload);
     close();
+    closeSoundCloud();
   };
 }

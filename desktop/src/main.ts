@@ -11,6 +11,7 @@ import * as discord from '../../extension/lib/discord';
 import { createCookieWatcher, createDispatcher } from '../../extension/lib/dispatch';
 import { LYRIC_ORIGINS } from '../../extension/lib/lyricHosts';
 import { installRules } from '../../extension/lib/rules';
+import * as soundcloud from '../../extension/lib/soundcloud';
 import { installEngine, type RequestContext } from './dnr';
 import { releaseMemoryWhileHidden } from './memory';
 import { attachTrayWindow, closeToTray, flushDesktopSettings, onSessionEnd, resolveTrayRpc, settingsNow, setUpTray, updateTrayPlayback } from './tray';
@@ -235,6 +236,7 @@ const CAPABILITIES: Capability[] = [
   'addon',
   'lyrics',
   'spotify',
+  'soundcloud',
   ...(discord.AVAILABLE ? (['discord'] as const) : []),
 ];
 
@@ -261,6 +263,9 @@ async function handleBridge(message: BridgeRequest): Promise<BridgeResponse> {
     await forgetSession('discord');
     return response;
   }
+  if (service === 'soundcloud') {
+    await soundcloud.clearStaleSessionCookie();
+  }
   await forgetSession(service);
   // Nothing is left to be connected to, so "connected" goes back to its
   // default: the next sign-in is used at once, with no extra Connect step.
@@ -273,6 +278,30 @@ function fromPage(event: { sender: Electron.WebContents; senderFrame?: Electron.
   return originOf(event.senderFrame?.url) === PAGE_ORIGIN;
 }
 
+const TEN_YEARS_SECONDS = 10 * 365 * 24 * 60 * 60;
+
+async function persistSoundCloudCookie(cookie: Electron.Cookie): Promise<void> {
+  if (cookie.name !== 'oauth_token' || !/(^|\.)soundcloud\.com$/i.test(cookie.domain ?? '')) return;
+  if (!cookie.value?.trim()) return;
+  if (cookie.session || !cookie.expirationDate) {
+    const host = (cookie.domain ?? 'soundcloud.com').replace(/^\./, '');
+    const url = `${cookie.secure !== false ? 'https' : 'http'}://${host}${cookie.path ?? '/'}`;
+    const details: Electron.CookiesSetDetails = {
+      url,
+      name: cookie.name,
+      value: cookie.value,
+      path: cookie.path ?? '/',
+      secure: cookie.secure ?? true,
+      httpOnly: cookie.httpOnly ?? false,
+      expirationDate: Math.floor(Date.now() / 1000) + TEN_YEARS_SECONDS,
+      ...(cookie.sameSite && cookie.sameSite !== 'unspecified' ? { sameSite: cookie.sameSite } : {}),
+      ...(cookie.hostOnly ? {} : { domain: cookie.domain }),
+    };
+    await session.defaultSession.cookies.set(details).catch(() => undefined);
+  }
+  await session.defaultSession.cookies.flushStore().catch(() => undefined);
+}
+
 function serveBridge(): void {
   ipcMain.handle('bitchord-bridge:call', async (event, message: unknown) => {
     if (!isBridgeRequest(message)) return null;
@@ -281,7 +310,10 @@ function serveBridge(): void {
   });
 
   const onCookie = createCookieWatcher(broadcast);
-  browser.cookies.onChanged.addListener(({ cookie }) => onCookie(cookie));
+  browser.cookies.onChanged.addListener(({ cookie, removed }) => onCookie(cookie, removed));
+  session.defaultSession.cookies.on('changed', (_event, cookie, _cause, removed) => {
+    if (!removed) void persistSoundCloudCookie(cookie);
+  });
 
   discord.onDiscordState((data) => broadcast({ event: 'discord.state', data }));
   extensionStorage().onChanged((changes) => {
@@ -589,4 +621,5 @@ app.on('before-quit', () => {
   extensionStorage().flush();
   flushDesktopSettings();
   configFlush();
+  void session.defaultSession.cookies.flushStore().catch(() => undefined);
 });

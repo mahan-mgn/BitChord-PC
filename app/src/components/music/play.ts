@@ -45,6 +45,7 @@ export function toTrack(item: Track | MusicItem, fallbackArtwork?: string | null
     album: item.album,
     durationSec: item.durationSec,
     explicit: item.explicit,
+    preview: item.preview,
     thumbnail: item.thumbnail ?? fallbackArtwork ?? null,
     index: null,
     plays: null,

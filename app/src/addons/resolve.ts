@@ -1,3 +1,5 @@
+import { fetchSoundCloudStream, getSoundCloudTrackMeta, searchSoundCloud, SOUNDCLOUD_CONFIG_ID, soundCloudTrackKey } from '@/data/soundcloud/api';
+import { soundCloudSupported } from '@/extension/useSoundCloudAuth';
 import { queries, ranked, sharesArtist, withinSeconds, type MatchTarget } from '@/data/match/trackMatcher';
 import { trackLog } from '@/playback/trackLog';
 import { AddonNotFound } from './client';
@@ -26,6 +28,8 @@ export interface ResolvedAddonStream {
   trackId: string;
   /** Not what was asked for (lossy when lossless was wanted): a floor, used if nothing better turns up. */
   belowRequest: boolean;
+  /** True when the resolved stream itself is marked as a 30-second snipped preview. */
+  snipped?: boolean;
 }
 
 /** Search rows asked for per query (MATCH_CANDIDATES), rows opened per source (STREAM_ATTEMPTS). */
@@ -236,6 +240,102 @@ async function matchAndStream(
  * [exclude] leaves one addon out: a quality upgrade doesn't ask the addon
  * already serving the track the question it has answered (SourceResolver.upgradeFor's servedBy).
  */
+const SOUNDCLOUD_SOURCE_NAME = 'SoundCloud';
+
+async function soundCloudStreamOf(trackId: string, forDownload = false): Promise<ResolvedAddonStream | null> {
+  if (!soundCloudSupported()) return null;
+  const userFormat = useAddons.getState().soundCloudStreamFormat;
+  const formatChoice = forDownload && userFormat === 'opus' ? 'auto' : userFormat;
+  let answer;
+  try {
+    answer = await fetchSoundCloudStream(trackId, formatChoice);
+  } catch (error) {
+    trackLog.w(`${SOUNDCLOUD_SOURCE_NAME}: stream failed for ${trackId}: ${describe(error)}`);
+    return null;
+  }
+  if (!answer || !answer.url) {
+    trackLog.w(`${SOUNDCLOUD_SOURCE_NAME}: no stream for ${trackId}`);
+    return null;
+  }
+  const codec = answer.codec ?? null;
+  const format: StreamFormat = {
+    codec,
+    kbps: answer.kbps ?? null,
+    sampleRateHz: 44100,
+    bitDepth: null,
+  };
+  const refusal = unplayable(format);
+  if (refusal) {
+    trackLog.w(`${SOUNDCLOUD_SOURCE_NAME}: answered with ${summary(format)}, but ${refusal}; passing`);
+    return null;
+  }
+  const key = soundCloudTrackKey(trackId);
+  const meta = getSoundCloudTrackMeta(key);
+  const row = rows.get(key);
+  return {
+    url: answer.url,
+    transport: answer.transport,
+    format,
+    durationSec: meta?.durationSec ?? row?.durationSec ?? null,
+    configId: SOUNDCLOUD_CONFIG_ID,
+    sourceName: SOUNDCLOUD_SOURCE_NAME,
+    trackId,
+    belowRequest: false,
+    snipped: Boolean(answer.snipped),
+  };
+}
+
+async function matchAndStreamSoundCloud(
+  target: MatchTarget,
+  signal?: AbortSignal,
+  opts: { forDownload?: boolean; requireLossless?: boolean } = {},
+): Promise<ResolvedAddonStream | null> {
+  if (!soundCloudSupported() || opts.requireLossless) return null;
+  for (const query of queries(target)) {
+    if (signal?.aborted) return null;
+    let found;
+    try {
+      found = await searchSoundCloud(query, 'tracks', MATCH_CANDIDATES);
+    } catch (error) {
+      trackLog.w(`${SOUNDCLOUD_SOURCE_NAME}: search failed: ${describe(error)}`);
+      return null;
+    }
+    const usable = found.tracks.filter((t) => t.id && t.title && !t.snipped).slice(0, MATCH_CANDIDATES);
+    const asRows: AddonTrack[] = usable.map((t) => ({
+      id: String(t.id),
+      title: t.title,
+      artist: t.artist,
+      album: '',
+      durationSec: t.durationSec,
+      artwork: t.artworkUrl,
+      isHiRes: false,
+      isDolbyAtmos: false,
+      audioQuality: '',
+      format: '',
+      streamURL: null,
+    }));
+    asRows.forEach((row) => remember(SOUNDCLOUD_CONFIG_ID, row));
+    let matches = ranked(asRows.map((row) => ({ ...candidate(row), row })), target).map((m) => m.row);
+    if (target.artist) matches = matches.filter((m) => sharesArtist(target.artist!, m.artist));
+    const strict = target.durationSec != null;
+    const slack = lengthSlackSec();
+    if (strict) {
+      matches = matches.filter((m) => withinSeconds(candidate(m), target, slack));
+    }
+    if (!matches.length) continue;
+
+    for (const match of matches.slice(0, STREAM_ATTEMPTS)) {
+      if (signal?.aborted) return null;
+      const stream = await soundCloudStreamOf(match.id, Boolean(opts.forDownload));
+      if (!stream) continue;
+      if (opts.forDownload && stream.transport && !DOWNLOADABLE_SEGMENTED_CODECS.has(stream.format.codec ?? '')) continue;
+      trackLog.d(`${SOUNDCLOUD_SOURCE_NAME} matched '${match.title}' by '${match.artist}' (${match.durationSec ?? '?'}s) → ${summary(stream.format)}`);
+      return { ...stream, belowRequest: true };
+    }
+  }
+  return null;
+}
+
 export async function addonStreamFor(
   target: MatchTarget,
   signal?: AbortSignal,
@@ -246,16 +346,24 @@ export async function addonStreamFor(
   }: { exclude?: string | null; forDownload?: boolean; requireLossless?: boolean } = {},
 ): Promise<ResolvedAddonStream | null> {
   await ensureAddonsLoaded();
-  if (!useAddons.getState().playFromAddons || !target.title.trim() || target.isVideo) return null;
-  let sources = activeAddons().filter((source) => source.id !== exclude);
+  const { playFromAddons, soundCloudEnabled, soundCloudMatchTracks } = useAddons.getState();
+  const allowSoundCloudMatch =
+    soundCloudEnabled && soundCloudMatchTracks && soundCloudSupported() && exclude !== SOUNDCLOUD_CONFIG_ID && !requireLossless;
+  if ((!playFromAddons && !allowSoundCloudMatch) || !target.title.trim() || target.isVideo) return null;
+  let sources = playFromAddons ? activeAddons().filter((source) => source.id !== exclude) : [];
   // An addon that does not allow downloads is never asked for a copy to save.
   if (forDownload && sources.length) {
     const allowed = await Promise.all(sources.map((source) => downloadPermitted(source)));
     sources = sources.filter((_, i) => allowed[i]);
   }
-  if (!sources.length) return null;
-  const runs = sources.map((source) => matchAndStream(source, target, signal, { forDownload, requireLossless }).catch(() => null));
-  const answers: (ResolvedAddonStream | null | undefined)[] = sources.map(() => undefined);
+  const runs: Promise<ResolvedAddonStream | null>[] = sources.map((source) =>
+    matchAndStream(source, target, signal, { forDownload, requireLossless }).catch(() => null),
+  );
+  if (allowSoundCloudMatch) {
+    runs.push(matchAndStreamSoundCloud(target, signal, { forDownload, requireLossless }).catch(() => null));
+  }
+  if (!runs.length) return null;
+  const answers: (ResolvedAddonStream | null | undefined)[] = runs.map(() => undefined);
   return new Promise((resolve) => {
     const settle = () => {
       // The highest-ranked acceptable answer, once everything ranked above it has answered.
@@ -279,10 +387,14 @@ export async function addonStreamFor(
 
 /** The stream for an addon row the listener picked (a `src:` key), or null. */
 export async function streamForKey(key: string, opts: { fresh?: boolean; forDownload?: boolean } = {}): Promise<ResolvedAddonStream | null> {
-  await ensureAddonsLoaded();
   const parsed = parseTrackKey(key);
-  const source = parsed && addonById(parsed.configId);
-  if (!parsed || !source) return null;
+  if (!parsed) return null;
+  if (parsed.configId === SOUNDCLOUD_CONFIG_ID) {
+    return soundCloudStreamOf(parsed.trackId, Boolean(opts.forDownload));
+  }
+  await ensureAddonsLoaded();
+  const source = addonById(parsed.configId);
+  if (!source) return null;
   if (opts.forDownload && !(await downloadPermitted(source))) throw new Error(`${addonName(source)} does not allow downloads`);
   if (opts.fresh) clientFor(source).clearCompletedTrackCalls();
   // A stereo row picked by hand stays stereo: no Atmos hint to swap it for the immersive sibling.

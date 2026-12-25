@@ -1,14 +1,370 @@
-import { useEffect, useRef } from 'react';
-import { Navigate, useParams } from 'react-router';
+import { Plus } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Navigate, useNavigate, useParams } from 'react-router';
+import { useAddons } from '@/addons/store';
+import { Dialog, DialogButton, dialogField } from '@/components/Dialog';
 import { PageHeader } from '@/components/PageHeader';
+import { CatalogSwitcher } from '@/components/music/CatalogSwitcher';
 import { CircleLockup, SquareLockup, VideoLockup } from '@/components/music/Lockups';
-import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
+import { SoundCloudAccountBanner } from '@/components/music/SoundCloudAccountBanner';
+import { EmptyState, LoadError, LoadMoreError, LoadMoreFooter, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
-import { isLibrarySection, LIBRARY_SECTIONS } from '@/data/music/library';
+import { isLibrarySection, LIBRARY_SECTIONS, type LibrarySection } from '@/data/music/library';
 import { useLibrary, useSignedIn, useYouTubeReady } from '@/data/music/queries';
+import {
+  filterVisibleSoundCloudTracks,
+  soundCloudPlaylistToMusicItem,
+  soundCloudTrackToTrack,
+  soundCloudUserToMusicItem,
+} from '@/data/soundcloud/api';
+import {
+  useCreateSoundCloudPlaylist,
+  useInfiniteSoundCloudLikedTracks,
+  useInfiniteSoundCloudReposts,
+  useInfiniteSoundCloudStreamFeed,
+  useInfiniteSoundCloudUserFollowings,
+  useSoundCloudHistory,
+  useSoundCloudPlaylists,
+} from '@/data/soundcloud/queries';
+import { useExtension } from '@/extension/useExtension';
+import { useSoundCloudAuth, useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
 import { useYtAuth } from '@/extension/useYtAuth';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
+import { useEffectiveCatalogSource } from '@/state/catalog';
+import { toast } from '@/state/toast';
 import { seeAllGrid, seeAllTracks } from './pageStyles';
+
+const SC_SECTION_TITLES: Record<LibrarySection, string> = {
+  recent: 'Recently Played',
+  artists: 'Following',
+  albums: 'Reposts',
+  songs: 'Liked Tracks',
+  'made-for-you': 'Stream',
+  playlists: 'All Playlists',
+};
+
+function CreateSoundCloudPlaylistDialog({ onClose }: { onClose: () => void }) {
+  const [title, setTitle] = useState('');
+  const [sharing, setSharing] = useState<'public' | 'private'>('public');
+  const create = useCreateSoundCloudPlaylist();
+  const navigate = useNavigate();
+
+  const submit = () => {
+    const trimmed = title.trim();
+    if (!trimmed || create.isPending) return;
+    create.mutate(
+      { title: trimmed, sharing },
+      {
+        onSuccess: (pl) => {
+          toast(`Created “${pl.title}”`);
+          onClose();
+          navigate(`/soundcloud/playlist/${encodeURIComponent(pl.id)}`);
+        },
+        onError: () => toast('Couldn’t create playlist'),
+      },
+    );
+  };
+
+  return (
+    <Dialog
+      title="New SoundCloud Playlist"
+      onClose={onClose}
+      onSubmit={submit}
+      actions={
+        <>
+          <DialogButton onClick={onClose}>Cancel</DialogButton>
+          <DialogButton tone="primary" type="submit" disabled={!title.trim() || create.isPending}>
+            {create.isPending ? 'Creating…' : 'Create'}
+          </DialogButton>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <input
+          className={dialogField}
+          type="text"
+          placeholder="Playlist title"
+          value={title}
+          autoFocus
+          onChange={(e) => setTitle(e.currentTarget.value)}
+        />
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={sharing === 'public'}
+            onClick={() => setSharing('public')}
+            className={
+              sharing === 'public'
+                ? 'rounded-pill bg-pill-bg px-3 py-1 type-callout-emphasized text-pill'
+                : 'rounded-pill bg-quinary px-3 py-1 type-callout text-secondary'
+            }
+          >
+            Public
+          </button>
+          <button
+            type="button"
+            aria-pressed={sharing === 'private'}
+            onClick={() => setSharing('private')}
+            className={
+              sharing === 'private'
+                ? 'rounded-pill bg-pill-bg px-3 py-1 type-callout-emphasized text-pill'
+                : 'rounded-pill bg-quinary px-3 py-1 type-callout text-secondary'
+            }
+          >
+            Private
+          </button>
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
+  const extension = useExtension();
+  const hidePreviews = useAddons((s) => s.hideSoundCloudPreviews);
+  const scAuth = useSoundCloudAuth();
+  const scSignedIn = useSoundCloudSignedIn();
+  const scUserId = scAuth.state === 'ready' ? scAuth.auth.user?.id ?? null : null;
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const history = useSoundCloudHistory(scSignedIn && section === 'recent');
+  const following = useInfiniteSoundCloudUserFollowings(scUserId, 30, scSignedIn && section === 'artists');
+  const reposts = useInfiniteSoundCloudReposts(35, scSignedIn && section === 'albums');
+  const liked = useInfiniteSoundCloudLikedTracks(50, scSignedIn && section === 'songs');
+  const stream = useInfiniteSoundCloudStreamFeed(35, scSignedIn && section === 'made-for-you');
+  const playlists = useSoundCloudPlaylists(section === 'playlists');
+
+  const title = SC_SECTION_TITLES[section];
+
+  if (extension.state === 'missing') {
+    return (
+      <>
+        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+        <NeedsExtension what="SoundCloud" />
+      </>
+    );
+  }
+
+  if (!scSignedIn) {
+    return (
+      <>
+        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+        <div className="mt-4">
+          <SoundCloudAccountBanner showLikedLink={false} />
+        </div>
+      </>
+    );
+  }
+
+  if (section === 'recent') {
+    if (history.isError && !history.data) return <LoadError error={history.error} onRetry={() => void history.refetch()} />;
+    if (!history.data) return <PlainSkeleton />;
+    const tracks = history.data.map((t, i) => soundCloudTrackToTrack(t, i + 1));
+    return (
+      <>
+        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+        {tracks.length > 0 ? (
+          <div className={seeAllTracks}>
+            <TrackList tracks={tracks} variant="playlist" source={{ title, type: 'library', id: 'sc:recent' }} />
+          </div>
+        ) : (
+          <EmptyState title="No listening history yet" detail="Tracks you play on SoundCloud appear here." />
+        )}
+      </>
+    );
+  }
+
+  if (section === 'artists') {
+    if (following.isError && !following.data) return <LoadError error={following.error} onRetry={() => void following.refetch()} />;
+    if (!following.data) return <PlainSkeleton />;
+    const seenUsers = new Set<string>();
+    const items = following.data.pages
+      .flatMap((p) => p.users)
+      .filter((u) => !seenUsers.has(u.id) && seenUsers.add(u.id))
+      .map(soundCloudUserToMusicItem);
+    return (
+      <>
+        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+        {items.length > 0 ? (
+          <>
+            <ul className={seeAllGrid}>
+              {items.map((item) => (
+                <li key={item.id}>
+                  <CircleLockup item={item} />
+                </li>
+              ))}
+            </ul>
+            <LoadMoreFooter
+              hasNextPage={following.hasNextPage}
+              isFetchingNextPage={following.isFetchingNextPage}
+              isError={following.isFetchNextPageError}
+              onLoadMore={() => void following.fetchNextPage()}
+            />
+          </>
+        ) : (
+          <EmptyState title="Not following anyone yet" detail="Artists you follow on SoundCloud appear here." />
+        )}
+      </>
+    );
+  }
+
+  if (section === 'albums') {
+    if (reposts.isError && !reposts.data) return <LoadError error={reposts.error} onRetry={() => void reposts.refetch()} />;
+    if (!reposts.data) return <PlainSkeleton />;
+    const seenTracks = new Set<string>();
+    const seenPlaylists = new Set<string>();
+    const tracks = reposts.data.pages
+      .flatMap((p) => p.tracks)
+      .filter((t) => !seenTracks.has(t.id) && seenTracks.add(t.id))
+      .map((t, i) => soundCloudTrackToTrack(t, i + 1));
+    const grid = reposts.data.pages
+      .flatMap((p) => p.playlists)
+      .filter((pl) => !seenPlaylists.has(pl.id) && seenPlaylists.add(pl.id))
+      .map(soundCloudPlaylistToMusicItem);
+    return (
+      <>
+        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+        {!tracks.length && !grid.length && (
+          <EmptyState title="No reposts yet" detail="Tracks and playlists you repost on SoundCloud appear here." />
+        )}
+        {grid.length > 0 && (
+          <ul className={seeAllGrid}>
+            {grid.map((item) => (
+              <li key={item.id}>
+                <SquareLockup item={item} />
+              </li>
+            ))}
+          </ul>
+        )}
+        {tracks.length > 0 && (
+          <div className={seeAllTracks}>
+            <TrackList tracks={tracks} variant="playlist" source={{ title, type: 'library', id: 'sc:reposts' }} />
+          </div>
+        )}
+        {(grid.length > 0 || tracks.length > 0) && (
+          <LoadMoreFooter
+            hasNextPage={reposts.hasNextPage}
+            isFetchingNextPage={reposts.isFetchingNextPage}
+            isError={reposts.isFetchNextPageError}
+            onLoadMore={() => void reposts.fetchNextPage()}
+          />
+        )}
+      </>
+    );
+  }
+
+  if (section === 'songs') {
+    if (liked.isError && !liked.data) return <LoadError error={liked.error} onRetry={() => void liked.refetch()} />;
+    if (!liked.data) return <PlainSkeleton />;
+    const seenTracks = new Set<string>();
+    const tracks = liked.data.pages
+      .flatMap((p) => p.tracks ?? [])
+      .filter((t) => !seenTracks.has(t.id) && seenTracks.add(t.id))
+      .map((t, i) => soundCloudTrackToTrack(t, i + 1));
+    return (
+      <>
+        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+        {tracks.length > 0 ? (
+          <div className={seeAllTracks}>
+            <TrackList tracks={tracks} variant="playlist" source={{ title, type: 'playlist', id: 'soundcloud:likes' }} />
+            <LoadMoreFooter
+              hasNextPage={liked.hasNextPage}
+              isFetchingNextPage={liked.isFetchingNextPage}
+              isError={liked.isFetchNextPageError}
+              onLoadMore={() => void liked.fetchNextPage()}
+            />
+          </div>
+        ) : (
+          <EmptyState title="No liked tracks yet" detail="Tracks you like on SoundCloud appear here." />
+        )}
+      </>
+    );
+  }
+
+  if (section === 'made-for-you') {
+    if (stream.isError && !stream.data) return <LoadError error={stream.error} onRetry={() => void stream.refetch()} />;
+    if (!stream.data) return <PlainSkeleton />;
+    const seenTracks = new Set<string>();
+    const seenPlaylists = new Set<string>();
+    const tracks = filterVisibleSoundCloudTracks(
+      stream.data.pages
+        .flatMap((p) => p.tracks)
+        .filter((t) => !seenTracks.has(t.id) && seenTracks.add(t.id)),
+      hidePreviews,
+    ).map((t, i) => soundCloudTrackToTrack(t, i + 1));
+    const grid = stream.data.pages
+      .flatMap((p) => p.playlists)
+      .filter((pl) => !seenPlaylists.has(pl.id) && seenPlaylists.add(pl.id))
+      .map(soundCloudPlaylistToMusicItem);
+    return (
+      <>
+        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+        {!tracks.length && !grid.length && (
+          <EmptyState title="Your Stream is empty" detail="Follow SoundCloud artists to see their latest uploads and reposts here." />
+        )}
+        {grid.length > 0 && (
+          <ul className={seeAllGrid}>
+            {grid.map((item) => (
+              <li key={item.id}>
+                <SquareLockup item={item} />
+              </li>
+            ))}
+          </ul>
+        )}
+        {tracks.length > 0 && (
+          <div className={seeAllTracks}>
+            <TrackList tracks={tracks} variant="playlist" source={{ title, type: 'library', id: 'sc:stream' }} />
+          </div>
+        )}
+        {(grid.length > 0 || tracks.length > 0) && (
+          <LoadMoreFooter
+            hasNextPage={stream.hasNextPage}
+            isFetchingNextPage={stream.isFetchingNextPage}
+            isError={stream.isFetchNextPageError}
+            onLoadMore={() => void stream.fetchNextPage()}
+          />
+        )}
+      </>
+    );
+  }
+
+  // 'playlists'
+  if (playlists.isError && !playlists.data) return <LoadError error={playlists.error} onRetry={() => void playlists.refetch()} />;
+  if (!playlists.data) return <PlainSkeleton />;
+  const items = playlists.data.map(soundCloudPlaylistToMusicItem);
+  return (
+    <>
+      <PageHeader
+        title={title}
+        right={
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-pill bg-pill-bg px-3.5 type-callout-emphasized text-pill hover:opacity-90"
+            >
+              <Plus size={15} strokeWidth={2.3} />
+              <span>New Playlist</span>
+            </button>
+            <CatalogSwitcher className="sm:hidden" />
+          </div>
+        }
+      />
+      {items.length > 0 ? (
+        <ul className={seeAllGrid}>
+          {items.map((item) => (
+            <li key={item.id}>
+              <SquareLockup item={item} />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <EmptyState title="No playlists yet" detail="Create a SoundCloud playlist or like playlists to see them here." />
+      )}
+      {createOpen && <CreateSoundCloudPlaylistDialog onClose={() => setCreateOpen(false)} />}
+    </>
+  );
+}
 
 /** Asks for the next page when [target] scrolls into view. */
 function useLoadMore(onVisible: (() => void) | null) {
@@ -25,26 +381,23 @@ function useLoadMore(onVisible: (() => void) | null) {
   return target;
 }
 
-/** A library section (prompt §5.3): Recently Played, Artists, Albums, Songs, Made for You, All Playlists. */
-export default function LibraryPage() {
-  const section = useParams().section ?? '';
+function YouTubeLibraryPage({ section }: { section: LibrarySection }) {
   const { missing } = useYouTubeReady();
   const auth = useYtAuth();
   const signedIn = useSignedIn();
-  const library = useLibrary(isLibrarySection(section) ? section : 'playlists');
+  const library = useLibrary(section);
   const loadMore = useLoadMore(
     library.hasNextPage && !library.isFetchingNextPage && !library.isFetchNextPageError
       ? () => void library.fetchNextPage()
       : null,
   );
 
-  if (!isLibrarySection(section)) return <Navigate to="/home" replace />;
   const title = LIBRARY_SECTIONS[section].title;
   if (missing) return <NeedsExtension what="your library" />;
   if (auth.state === 'ready' && !signedIn) {
     return (
       <>
-        <PageHeader title={title} />
+        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
         <EmptyState
           title="Sign in to see your library"
           detail="BitChord uses the YouTube Music account this browser is signed in to. Sign in on music.youtube.com, then come back."
@@ -59,7 +412,7 @@ export default function LibraryPage() {
   const tracks = library.data.pages.flatMap((page) => page.data.tracks);
   return (
     <>
-      <PageHeader title={title} />
+      <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
       {!grid.length && !tracks.length && <EmptyState title="Nothing here yet" />}
       {grid.length > 0 && (
         <ul className={seeAllGrid} data-wide={grid.every((i) => i.wide) || undefined}>
@@ -94,4 +447,12 @@ export default function LibraryPage() {
       {library.isFetchNextPageError && <LoadMoreError onRetry={() => void library.fetchNextPage()} />}
     </>
   );
+}
+
+/** A library section (prompt §5.3): Recently Played, Artists, Albums, Songs, Made for You, All Playlists. */
+export default function LibraryPage() {
+  const section = useParams().section ?? '';
+  const catalog = useEffectiveCatalogSource();
+  if (!isLibrarySection(section)) return <Navigate to="/home" replace />;
+  return catalog === 'soundcloud' ? <SoundCloudLibraryPage section={section} /> : <YouTubeLibraryPage section={section} />;
 }

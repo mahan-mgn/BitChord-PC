@@ -232,4 +232,54 @@ describe('desktop downloads storage', () => {
     await deleteDownload(song2);
     expect(await findAnimatedArt({ album: 'Shared Album' })).toBeNull();
   });
+
+  it('extracts embedded ID3v2 tags and cover artwork from downloaded MP3 files', async () => {
+    const id3TextFrame = (id: string, value: string) => {
+      const payload = Buffer.concat([Buffer.from([0x03]), Buffer.from(value, 'utf8')]);
+      const hdr = Buffer.alloc(10);
+      hdr.write(id, 0, 'ascii');
+      hdr.writeUInt32BE(payload.byteLength, 4);
+      return Buffer.concat([hdr, payload]);
+    };
+    const coverBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x12, 0x34]);
+    const apicPayload = Buffer.concat([
+      Buffer.from([0x00]),
+      Buffer.from('image/jpeg\0', 'latin1'),
+      Buffer.from([0x03, 0x00]),
+      coverBytes,
+    ]);
+    const apicHdr = Buffer.alloc(10);
+    apicHdr.write('APIC', 0, 'ascii');
+    apicHdr.writeUInt32BE(apicPayload.byteLength, 4);
+    const body = Buffer.concat([
+      id3TextFrame('TIT2', 'SoundCloud Track'),
+      id3TextFrame('TPE1', 'SC Producer'),
+      id3TextFrame('TALB', 'SC EP'),
+      apicHdr,
+      apicPayload,
+    ]);
+    const tagHdr = Buffer.alloc(10);
+    tagHdr.write('ID3', 0, 'ascii');
+    tagHdr[3] = 3;
+    tagHdr[6] = (body.byteLength >>> 21) & 0x7f;
+    tagHdr[7] = (body.byteLength >>> 14) & 0x7f;
+    tagHdr[8] = (body.byteLength >>> 7) & 0x7f;
+    tagHdr[9] = body.byteLength & 0x7f;
+    const mp3 = Buffer.concat([tagHdr, body, Buffer.from([0xff, 0xfb, 0x90, 0x00])]);
+
+    await saveDownload('SC Producer - SoundCloud Track', 'mp3', new Uint8Array(mp3));
+    const listed = await listDownloads();
+    const item = listed.find((f) => f.fileName === 'SC Producer - SoundCloud Track.mp3')!;
+    expect(item).toMatchObject({
+      title: 'SoundCloud Track',
+      artist: 'SC Producer',
+      album: 'SC EP',
+      hasCover: true,
+      coverUrl: 'bitchord-cover://track/SC%20Producer%20-%20SoundCloud%20Track.mp3',
+    });
+
+    const cover = await readDownloadCover('SC Producer - SoundCloud Track.mp3');
+    expect(cover?.mime).toBe('image/jpeg');
+    expect(Buffer.from(cover!.bytes)).toEqual(coverBytes);
+  });
 });

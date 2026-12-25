@@ -4,7 +4,9 @@ import { addonStreamFor, isAddonKey, streamForKey, type ResolvedAddonStream } fr
 import { isLossless } from '@/addons/format';
 import { fetchTrackLinks } from '@/data/music/api';
 import type { Track } from '@/data/music/types';
+import { getSoundCloudTrackMeta, isSoundCloudKey } from '@/data/soundcloud/api';
 import { desktop } from '@/desktop';
+import { highestArtwork } from '@/lib/artwork';
 import { queryClient } from '@/lib/queryClient';
 import { writeLrc } from '@/lyrics/lrc';
 import { lookupLyrics, type LyricsResult } from '@/lyrics/repository';
@@ -418,18 +420,58 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
   });
 }
 
-async function enrichTrackMetadata(track: Track): Promise<Track> {
+interface EnrichedTrackMeta {
+  track: Track;
+  genre: string | null;
+  year: string | null;
+  bpm: number | null;
+  label: string | null;
+  comment: string | null;
+  sourceUrl: string | null;
+}
+
+async function enrichTrackMetadata(track: Track): Promise<EnrichedTrackMeta> {
   const np = usePlayer.getState().nowPlaying;
   let resolved =
     np && (np.videoId === track.videoId || np.aliasVideoIds?.includes(track.videoId))
       ? mergeTrackMeta(track, np)
       : track;
 
+  let genre: string | null = null;
+  let year: string | null = null;
+  let bpm: number | null = null;
+  let label: string | null = null;
+  let comment: string | null = null;
+  let sourceUrl: string | null = null;
+
+  if (isSoundCloudKey(track.videoId)) {
+    const scMeta = getSoundCloudTrackMeta(track.videoId);
+    if (scMeta) {
+      genre = scMeta.genre?.trim() || null;
+      const yearMatch = /^(\d{4})/.exec(scMeta.releaseDate ?? '');
+      year = yearMatch?.[1] ?? null;
+      bpm = scMeta.bpm && scMeta.bpm > 0 ? Math.round(scMeta.bpm) : null;
+      label = scMeta.labelName?.trim() || null;
+      comment = scMeta.description?.trim()?.slice(0, 1000) || null;
+      sourceUrl = scMeta.permalinkUrl?.trim() || null;
+      resolved = mergeTrackMeta(resolved, {
+        artists: scMeta.artist ? [{ name: scMeta.artist, id: scMeta.artistId ? `sc:${scMeta.artistId}` : null }] : resolved.artists,
+        album: resolved.album?.name ? resolved.album : (genre ? { name: genre, id: null } : null),
+        thumbnail: scMeta.artworkUrl ? highestArtwork(scMeta.artworkUrl) : resolved.thumbnail,
+        durationSec: scMeta.durationSec ?? resolved.durationSec,
+      });
+    }
+    if (resolved.thumbnail) {
+      resolved = { ...resolved, thumbnail: highestArtwork(resolved.thumbnail) };
+    }
+    return { track: resolved, genre, year, bpm, label, comment, sourceUrl };
+  }
+
   if ((!resolved.album?.name || !resolved.thumbnail || !resolved.artists.length) && !isAddonKey(track.videoId)) {
     const linked = await withTimeout(fetchTrackLinks(track.videoId).catch(() => null), METADATA_TIMEOUT_MS, null);
     resolved = mergeTrackMeta(resolved, linked);
   }
-  return resolved;
+  return { track: resolved, genre, year, bpm, label, comment, sourceUrl };
 }
 
 async function resolveActiveLyrics(track: Track): Promise<LyricsResult | null> {
@@ -639,14 +681,22 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
   if (!silent) toast(`Downloading “${track.title}”…`);
 
   // Fetch metadata, cover art, optional lyrics, and optional animated art alongside audio transfer.
-  const enrichedPromise = enrichTrackMetadata(track).catch(() => track);
-  const coverPromise = enrichedPromise.then((t) => fetchTrackCover(t.thumbnail).catch(() => null));
+  const enrichedPromise = enrichTrackMetadata(track).catch(() => ({
+    track,
+    genre: null,
+    year: null,
+    bpm: null,
+    label: null,
+    comment: null,
+    sourceUrl: null,
+  }));
+  const coverPromise = enrichedPromise.then(({ track: t }) => fetchTrackCover(t.thumbnail).catch(() => null));
   const lyricsPromise = downloadLyrics
-    ? enrichedPromise.then((t) => resolveActiveLyrics(t).catch(() => null))
+    ? enrichedPromise.then(({ track: t }) => resolveActiveLyrics(t).catch(() => null))
     : Promise.resolve(null);
   const animatedArtPromise =
     downloadAnimatedArt && desktop?.downloads?.saveAnimatedArt
-      ? enrichedPromise.then((t) =>
+      ? enrichedPromise.then(({ track: t }) =>
           withTimeout(
             resolveAnimatedArtSidecar(t, abort.signal).catch((error) => {
               trackLog.w(`download: animated art failed: ${String(error)}`, id);
@@ -702,12 +752,13 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
       else abort.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
     });
 
-    const [enriched, cover, resolvedLyrics, animatedArt] = await Promise.race([
+    const [enrichedResult, cover, resolvedLyrics, animatedArt] = await Promise.race([
       Promise.all([enrichedPromise, coverPromise, lyricsPromise, animatedArtPromise]),
       abortedPromise,
     ]);
     if (!isCurrent()) return false;
 
+    const { track: enriched, genre, year, bpm, label, comment, sourceUrl } = enrichedResult;
     const artist = enriched.artists.map((a) => a.name).join(', ') || initialArtists;
     const fileName = artist ? `${artist} - ${enriched.title}` : fallbackName;
     const plainLyrics = resolvedLyrics?.lines.length
@@ -720,6 +771,12 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
       album: enriched.album?.name ?? null,
       albumArtist: artist || null,
       trackNumber: enriched.index,
+      genre,
+      year,
+      bpm,
+      label,
+      comment,
+      sourceUrl,
       lyrics: plainLyrics,
       cover: cover?.bytes ?? null,
       coverIsPng: cover?.isPng ?? false,

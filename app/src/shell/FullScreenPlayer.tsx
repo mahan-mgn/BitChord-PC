@@ -1,6 +1,6 @@
-﻿import { ChevronDown, Maximize, Minimize } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useLocation } from 'react-router';
+import { ChevronDown, Info, Link2, Maximize, MessageSquare, Minimize } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router';
 import {
   BackwardIcon,
   ForwardIcon,
@@ -15,14 +15,18 @@ import {
 import { ExplicitBadge } from '@/components/music/ExplicitBadge';
 import { PillLoader } from '@/components/PillLoader';
 import { FavoriteButton } from '@/components/music/FavoriteButton';
-import { TrackMenu } from '@/components/music/TrackMenu';
+import { formatTimestampTag, soundCloudTimestampUrl, TrackMenu } from '@/components/music/TrackMenu';
 import { albumHref } from '@/components/music/links';
 import { MotionArtwork } from '@/components/music/MotionArtwork';
 import { VideoSurface } from '@/components/music/VideoSurface';
 import { useTrackMotion } from '@/data/apple/motionArt';
+import { useAddons } from '@/addons/store';
+import { getSoundCloudTrackMeta, isSoundCloudKey, soundCloudTrackIdOf } from '@/data/soundcloud/api';
+import { useSoundCloudComments, useSoundCloudWaveform } from '@/data/soundcloud/queries';
 import { highestArtwork, sizedArtwork } from '@/lib/artwork';
 import { useDownloads } from '@/playback/downloadedStore';
-import { usePlayer } from '@/state/player';
+import { getAudio, getPlayhead, usePlayer } from '@/state/player';
+import { copyText } from '@/state/toast';
 import { useUi } from '@/state/ui';
 import { desktop } from '@/desktop';
 import { useHasVideo } from '@/state/video';
@@ -32,10 +36,11 @@ import { LyricsPanel, preloadLyricFont } from './LyricsPanel';
 import { MeshBackdrop } from './MeshBackdrop';
 import { MixingLabel } from './MixingLabel';
 import { albumPageFor } from './nowPlayingLinks';
+import { SoundCloudCommentsPanel } from './SoundCloudCommentsPanel';
 import { UpNext } from './UpNext';
 import { MixWindowHighlight, NerdStats } from './NerdStats';
 import { QualityBadge } from './QualityBadge';
-import { useScrubber } from './useScrubber';
+import { clock, useScrubber } from './useScrubber';
 import { VersionLoadingSheen, useVersionSwitching } from './VersionSheen';
 import { VideoQuality } from './VideoQuality';
 import { VOLUME_LEAVE_GRACE_MS, VolumeControl } from './VolumeControl';
@@ -110,32 +115,159 @@ function useWindowFullScreen(open: boolean): { maximized: boolean; fullscreen: b
   return { maximized, fullscreen, toggle };
 }
 
-/** The seek line under the track's names: thicker on hover, with the times beneath its ends. */
+function WaveformCanvas({
+  waveform,
+  active,
+  className = '',
+}: {
+  waveform: number[];
+  active: boolean;
+  className?: string;
+}) {
+  const ref = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas || waveform.length === 0) return;
+
+    const paint = () => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const width = Math.round(rect.width * dpr);
+      const height = Math.round(rect.height * dpr);
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, rect.width, rect.height);
+      const style = getComputedStyle(canvas);
+      ctx.fillStyle = style.color || (active ? '#ffffff' : 'rgba(255,255,255,0.28)');
+
+      const count = waveform.length;
+      const gap = Math.min(1.5, rect.width / (count * 3));
+      const step = rect.width / count;
+      const barWidth = Math.max(1, step - gap);
+      for (let i = 0; i < count; i++) {
+        const amp = Math.max(0.12, Math.min(1, waveform[i] ?? 0));
+        const h = Math.max(barWidth, amp * rect.height);
+        const x = i * step;
+        const y = rect.height - h;
+        ctx.fillRect(x, y, barWidth, h);
+      }
+    };
+
+    paint();
+    const ro = new ResizeObserver(paint);
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, [waveform, active]);
+
+  return <canvas ref={ref} className={`block size-full ${className}`} aria-hidden="true" />;
+}
+
+/** The seek line (or SoundCloud waveform) under the track's names: thicker on hover, with the times beneath its ends. */
 function Scrubber({ paused = false }: { paused?: boolean }) {
-  const { bar, elapsed, remaining, mixLabel, qualityLabel, dragging, handlers } = useScrubber(paused);
+  const nowPlaying = usePlayer((s) => s.nowPlaying);
+  const scId = nowPlaying && isSoundCloudKey(nowPlaying.videoId) ? soundCloudTrackIdOf(nowPlaying.videoId) : null;
+  const scMeta = nowPlaying && scId ? getSoundCloudTrackMeta(nowPlaying.videoId) : null;
+  const { data: waveform = [] } = useSoundCloudWaveform(scId, scMeta?.waveformUrl);
+  const { data: commentsData } = useSoundCloudComments(scId, 60, Boolean(scId));
+  const hasWaveform = waveform.length > 0;
+  const { bar, waveformFill, elapsed, remaining, mixLabel, qualityLabel, dragging, handlers } = useScrubber(paused, {
+    hasWaveform,
+  });
   const { sheenVisible } = useVersionSwitching();
+  const durationSec = nowPlaying?.durationSec ?? 0;
+
+  const timedPins = useMemo(() => {
+    if (!hasWaveform || durationSec <= 0 || !commentsData?.comments.length) return [];
+    const out: { id: string; pct: number; timestampMs: number; author: string; body: string }[] = [];
+    let lastPct = -4;
+    const timed = commentsData.comments
+      .filter((c): c is typeof c & { timestampMs: number } => c.timestampMs != null && c.timestampMs > 0)
+      .sort((a, b) => a.timestampMs - b.timestampMs);
+    for (const c of timed) {
+      const pct = Math.min(99, Math.max(1, (c.timestampMs / 1000 / durationSec) * 100));
+      if (pct - lastPct < 3.5) continue;
+      lastPct = pct;
+      out.push({ id: c.id, pct, timestampMs: c.timestampMs, author: c.author, body: c.body });
+      if (out.length >= 24) break;
+    }
+    return out;
+  }, [hasWaveform, durationSec, commentsData?.comments]);
+
   return (
     <div className="group/scrub" data-dragging={dragging || undefined}>
-      {/* A taller hit area than the line it carries. */}
-      <div className="group/hit flex h-4 cursor-pointer touch-none items-center" {...handlers}>
-        <div
-          className="relative h-1 flex-1 overflow-hidden rounded-pill bg-quaternary transition-[height] duration-120 ease-in group-hover/hit:h-2 group-data-dragging/scrub:h-2"
-          aria-hidden="true"
-        >
-          <MixWindowHighlight />
-          <div
-            className={`size-full transition-opacity duration-[450ms] ease-[cubic-bezier(0.4,0,0.2,1)] ${
-              sheenVisible ? 'opacity-0' : 'opacity-100'
-            }`}
-          >
+      {hasWaveform ? (
+        <div className="group/hit relative flex h-9 cursor-pointer touch-none items-center" {...handlers}>
+          <div className="relative h-7 w-full overflow-hidden" aria-hidden="true">
             <div
-              ref={bar}
-              className="relative size-full origin-left [transform:scaleX(0)] bg-secondary transition-[background-color] duration-120 ease-in group-hover/hit:bg-primary group-data-dragging/scrub:bg-primary"
-            />
+              className={`relative size-full transition-opacity duration-[450ms] ease-[cubic-bezier(0.4,0,0.2,1)] ${
+                sheenVisible ? 'opacity-0' : 'opacity-100'
+              }`}
+            >
+              <WaveformCanvas waveform={waveform} active={false} className="text-quaternary" />
+              <div
+                ref={waveformFill}
+                className="pointer-events-none absolute inset-0 [clip-path:inset(0_100%_0_0)]"
+              >
+                <WaveformCanvas
+                  waveform={waveform}
+                  active
+                  className="text-primary opacity-70 transition-opacity duration-120 group-hover/hit:opacity-100 group-data-dragging/scrub:opacity-100"
+                />
+              </div>
+            </div>
+            <VersionLoadingSheen visible={sheenVisible} />
           </div>
-          <VersionLoadingSheen visible={sheenVisible} />
+          {timedPins.length > 0 && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2.5">
+              {timedPins.map((pin) => (
+                <button
+                  key={pin.id}
+                  type="button"
+                  title={`${pin.author} (${clock(pin.timestampMs / 1000)}): ${pin.body}`}
+                  aria-label={`Jump to comment by ${pin.author} at ${clock(pin.timestampMs / 1000)}`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    usePlayer.getState().seek(pin.timestampMs / 1000);
+                  }}
+                  className="pointer-events-auto absolute bottom-0 grid h-3 w-3 -translate-x-1/2 cursor-pointer place-items-end justify-center pb-[1px] transition-transform duration-120 hover:scale-125 focus-visible:outline-none"
+                  style={{ left: `${pin.pct}%` }}
+                >
+                  <span className="block size-1.5 rounded-full bg-[#ff7733] shadow-[0_0_4px_rgba(0,0,0,0.45)]" />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-      </div>
+      ) : (
+        /* A taller hit area than the line it carries. */
+        <div className="group/hit flex h-4 cursor-pointer touch-none items-center" {...handlers}>
+          <div
+            className="relative h-1 flex-1 overflow-hidden rounded-pill bg-quaternary transition-[height] duration-120 ease-in group-hover/hit:h-2 group-data-dragging/scrub:h-2"
+            aria-hidden="true"
+          >
+            <MixWindowHighlight />
+            <div
+              className={`size-full transition-opacity duration-[450ms] ease-[cubic-bezier(0.4,0,0.2,1)] ${
+                sheenVisible ? 'opacity-0' : 'opacity-100'
+              }`}
+            >
+              <div
+                ref={bar}
+                className="relative size-full origin-left [transform:scaleX(0)] bg-secondary transition-[background-color] duration-120 ease-in group-hover/hit:bg-primary group-data-dragging/scrub:bg-primary"
+              />
+            </div>
+            <VersionLoadingSheen visible={sheenVisible} />
+          </div>
+        </div>
+      )}
       <div className="relative mt-0.5 flex justify-between type-[500_11px/14px] tabular-nums text-tertiary">
         <span ref={elapsed} />
         {/* The phone's badge between the timestamps: Lossless, Hi-Res Lossless, High quality, Upgrading quality. */}
@@ -342,6 +474,74 @@ function DeferredMotionArtwork({
  * the names and transport over its foot, fading out while the pointer rests;
  * beside the lyrics or Up Next, it takes the artwork's place at 16:9.
  */
+function LiveSoundCloudCommentPill({
+  trackId,
+  onOpen,
+}: {
+  trackId: string;
+  onOpen: () => void;
+}) {
+  const { data } = useSoundCloudComments(trackId, 60, Boolean(trackId));
+  const [playheadMs, setPlayheadMs] = useState(() => (getPlayhead()?.sec ?? 0) * 1000);
+
+  useEffect(() => {
+    const update = () => {
+      setPlayheadMs((getPlayhead()?.sec ?? getAudio()?.currentTime ?? 0) * 1000);
+    };
+    update();
+    const id = setInterval(update, 700);
+    return () => clearInterval(id);
+  }, [trackId]);
+
+  const active = useMemo(() => {
+    const list = data?.comments ?? [];
+    let best: (typeof list)[number] | null = null;
+    let bestDelta = 3500;
+    for (const c of list) {
+      if (c.timestampMs == null) continue;
+      const d = Math.abs(playheadMs - c.timestampMs);
+      if (d <= bestDelta) {
+        bestDelta = d;
+        best = c;
+      }
+    }
+    return best;
+  }, [data?.comments, playheadMs]);
+
+  if (!active || active.timestampMs == null) return null;
+
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      title={`${active.author}: ${active.body}`}
+      className="mt-2.5 flex w-full items-center gap-2 rounded-full border border-white/14 bg-white/8 px-3 py-1.5 text-left transition-colors duration-150 hover:bg-white/14"
+    >
+      {active.authorAvatarUrl ? (
+        <img
+          src={active.authorAvatarUrl}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="size-5 shrink-0 rounded-full object-cover"
+        />
+      ) : (
+        <span className="grid size-5 shrink-0 place-items-center rounded-full bg-white/15 type-[600_10px/1] text-white/90">
+          {active.author.slice(0, 1).toUpperCase()}
+        </span>
+      )}
+      <span className="shrink-0 truncate max-w-[92px] type-[600_11.5px/15px] text-white/90">
+        {active.author}
+      </span>
+      <span className="shrink-0 rounded-full bg-[#ff5500]/28 px-1.5 py-[1px] type-[600_10px/13px] tabular-nums text-[#ffb38f]">
+        {clock(active.timestampMs / 1000)}
+      </span>
+      <span className="min-w-0 flex-1 truncate type-[400_12px/15px] text-white/75">
+        {active.body}
+      </span>
+    </button>
+  );
+}
+
 export function FullScreenPlayer() {
   const nowPlaying = usePlayer((s) => s.nowPlaying);
   // The queue's row for what's playing: it carries the album and each artist's channel.
@@ -546,9 +746,13 @@ export function FullScreenPlayer() {
     root.style.opacity = opacity;
     root.style.borderRadius = radius;
   }, [modalOpen, fullScreenPhase]);
+  const isSoundCloudTrack = nowPlaying ? isSoundCloudKey(nowPlaying.videoId) : false;
+  const navigate = useNavigate();
+  const soundCloudLiveComments = useAddons((s) => s.soundCloudLiveComments);
   const showLyrics = panel === 'lyrics';
   const showQueue = panel === 'queue';
-  const togglePanel = (p: 'lyrics' | 'queue') => {
+  const showComments = isSoundCloudTrack && panel === 'comments';
+  const togglePanel = (p: 'lyrics' | 'queue' | 'comments') => {
     prevPlayerLeftRef.current = !video ? (playerColRef.current?.getBoundingClientRect().left ?? null) : null;
     setPanel(panel === p ? null : p);
   };
@@ -603,7 +807,7 @@ export function FullScreenPlayer() {
       cancelAnimationFrame(raf);
       if (settleTimer) clearTimeout(settleTimer);
     };
-  }, [showLyrics, showQueue, video]);
+  }, [showLyrics, showQueue, showComments, video]);
 
   useEffect(() => {
     if (!volumeRevealToken) return;
@@ -767,7 +971,8 @@ export function FullScreenPlayer() {
   // When a video plays, clicking Lyrics keeps the video full-screen (theater mode)
   // and slides a floating frosted-glass Lyrics panel over the right side. Songs keep the two-column layout.
   const videoLyricsOpen = video && showLyrics;
-  const column = (!video && showLyrics) || showQueue;
+  const column = (!video && showLyrics) || showQueue || showComments;
+  const scTrackId = isSoundCloudTrack ? soundCloudTrackIdOf(videoId) : null;
   // A music video on its own (or with the overlay Lyrics drawer) fills the window.
   const theater = video && !showQueue;
   // ...and hides the controls and the pointer while it plays undisturbed.
@@ -1001,6 +1206,12 @@ export function FullScreenPlayer() {
             <div className="mx-auto mt-[clamp(8px,1.6vh,16px)] w-[min(100%,315px)]">
               <Transport />
             </div>
+            {soundCloudLiveComments && isSoundCloudTrack && scTrackId && !showComments && !showLyrics && !showQueue && (
+              <LiveSoundCloudCommentPill
+                trackId={scTrackId}
+                onOpen={() => togglePanel('comments')}
+              />
+            )}
           </div>
         </section>
 
@@ -1024,6 +1235,15 @@ export function FullScreenPlayer() {
             <UpNext />
           </section>
         )}
+        {showComments && scTrackId && (
+          <section
+            data-fs-column
+            className={`flex min-h-0 flex-col self-stretch [contain:layout_style] md:pl-6${fullScreenPhase === 'open' ? ' animate-column-in' : ''}`}
+            aria-label="Comments"
+          >
+            <SoundCloudCommentsPanel trackId={scTrackId} />
+          </section>
+        )}
       </div>
 
       {/* Floating frosted-glass Lyrics panel over the right side of full-screen video playback. */}
@@ -1037,15 +1257,60 @@ export function FullScreenPlayer() {
         </aside>
       )}
 
-      <button
+      <div
         data-fs-corner
-        className={`${corner} bottom-5 left-5 aria-pressed:text-primary`}
-        aria-label="Lyrics"
-        aria-pressed={showLyrics}
-        onClick={() => togglePanel('lyrics')}
+        className={`absolute bottom-5 left-5 z-3 flex items-center gap-1 transition-[background-color,color,opacity] duration-300 ease-panel${hidden}`}
       >
-        {showLyrics ? <LyricsActiveIcon size={18} /> : <LyricsIcon size={18} />}
-      </button>
+        <button
+          className={`${chromeStyle} aria-pressed:text-primary`}
+          aria-label="Lyrics"
+          aria-pressed={showLyrics}
+          onClick={() => togglePanel('lyrics')}
+        >
+          {showLyrics ? <LyricsActiveIcon size={18} /> : <LyricsIcon size={18} />}
+        </button>
+        {isSoundCloudTrack && (
+          <button
+            className={`${chromeStyle} aria-pressed:text-primary`}
+            aria-label="Comments"
+            title="Timed Comments"
+            aria-pressed={showComments}
+            onClick={() => togglePanel('comments')}
+          >
+            <MessageSquare size={17} />
+          </button>
+        )}
+        {isSoundCloudTrack && scTrackId && (
+          <button
+            className={chromeStyle}
+            aria-label="Behind this track"
+            title="Behind this track"
+            onClick={() => {
+              useUi.getState().setFullScreen(false);
+              navigate(`/soundcloud/track/${encodeURIComponent(scTrackId)}`);
+            }}
+          >
+            <Info size={17} />
+          </button>
+        )}
+        {isSoundCloudTrack && nowPlaying && (
+          <button
+            className={chromeStyle}
+            aria-label="Copy link at current time"
+            title="Copy link at current time"
+            onClick={() => {
+              const pos = getPlayhead()?.sec ?? getAudio()?.currentTime ?? 0;
+              const tag = formatTimestampTag(pos);
+              const url = pos >= 1
+                ? soundCloudTimestampUrl(nowPlaying.videoId, pos)
+                : soundCloudTimestampUrl(nowPlaying.videoId, 0).replace(/#t=0:00$/, '');
+              void copyText(url, pos >= 1 ? `Link at ${tag} copied` : 'Link copied');
+            }}
+          >
+            <Link2 size={17} />
+          </button>
+        )}
+      </div>
       {/* Volume on the left (slider opens to its left), Up Next on the right. */}
       <div
         data-fs-corner

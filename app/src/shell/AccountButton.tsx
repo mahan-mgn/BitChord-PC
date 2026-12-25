@@ -1,18 +1,27 @@
 import { ArrowUpRight, ChevronsUpDown } from 'lucide-react';
 import { useCallback, useState } from 'react';
+import { SiSoundcloud } from 'react-icons/si';
+import { useNavigate } from 'react-router';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
+import {
+  openSoundCloudSignIn,
+  useRefreshSoundCloudAuth,
+  useSetSoundCloudConnected,
+  useSoundCloudAuth,
+} from '@/extension/useSoundCloudAuth';
 import { useRefreshYtAuth, useSelectChannel, useSetConnected, useYtAuth } from '@/extension/useYtAuth';
+import { setCatalogSource, useEffectiveCatalogSource } from '@/state/catalog';
 
 const SIGN_IN_URL = 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https://music.youtube.com/';
 
-// The signed-out capsule matches Android's onboarding primary button (white bg, black text, Google G mark).
 const googlePill =
   'inline-flex h-10 w-full max-w-full items-center justify-center gap-2.5 rounded-pill border border-black/10 bg-white px-4 type-[600_12px/16px] text-black shadow-[0_1px_4px_rgb(0_0_0/0.16)] transition-[filter,transform] duration-150 hover:brightness-95 active:scale-[0.98]';
+const soundCloudPill =
+  'inline-flex h-10 w-full max-w-full items-center justify-center gap-2 rounded-pill bg-[#ff5500] px-4 type-[600_12px/16px] text-white shadow-[0_1px_4px_rgb(0_0_0/0.16)] transition-[filter,transform] duration-150 hover:brightness-105 active:scale-[0.98]';
 const pill =
   'self-start rounded-pill bg-key px-3.5 py-[5px] type-[600_13px/18px] text-white hover:brightness-[1.08] disabled:opacity-60';
 const avatar = 'inline-grid flex-none place-items-center rounded-full bg-quinary object-cover type-[600_11px/1] text-secondary';
 
-/** Four-colour Google "G" mark (matches Android sharedUi ic_google_g). */
 function GoogleIcon({ size = 18 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden="true" className="flex-none">
@@ -46,15 +55,136 @@ function Avatar({ src, name, size }: { src: string | null; name: string; size: n
   );
 }
 
+function SoundCloudAccountButton() {
+  const status = useSoundCloudAuth();
+  const connect = useSetSoundCloudConnected();
+  const refresh = useRefreshSoundCloudAuth();
+  const navigate = useNavigate();
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const close = useCallback(() => setAnchor(null), []);
+
+  if (status.state !== 'ready') return null;
+  const { auth } = status;
+
+  if (!auth.browserSignedIn) {
+    return (
+      <div className="flex w-full flex-col gap-1.5">
+        <button
+          type="button"
+          className={soundCloudPill}
+          title={auth.problem ?? undefined}
+          onClick={openSoundCloudSignIn}
+        >
+          <SiSoundcloud size={18} />
+          <span>Sign in to SoundCloud</span>
+        </button>
+        {auth.problem && (
+          <span className="truncate px-1 type-caption-2 text-secondary" title={auth.problem}>
+            {auth.problem}
+          </span>
+        )}
+      </div>
+    );
+  }
+  if (!auth.connected) {
+    return (
+      <button type="button" className={pill} onClick={() => connect.mutate(true)} disabled={connect.isPending}>
+        Connect SoundCloud
+      </button>
+    );
+  }
+  if (!auth.signedIn || !auth.user) {
+    return (
+      <div className="flex w-full flex-col gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            className={pill}
+            title={auth.problem ?? undefined}
+            onClick={() => refresh.mutate()}
+            disabled={refresh.isPending}
+          >
+            {refresh.isPending ? 'Reading SoundCloud…' : 'Retry SoundCloud Sign-In'}
+          </button>
+          <button
+            type="button"
+            className="rounded-pill bg-quinary px-3 py-[5px] type-[600_12px/18px] text-primary hover:bg-quaternary"
+            onClick={openSoundCloudSignIn}
+          >
+            Sign in again
+          </button>
+        </div>
+        {auth.problem && (
+          <span className="truncate px-1 type-caption-2 text-secondary" title={auth.problem}>
+            {auth.problem}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  const user = auth.user;
+  return (
+    <>
+      <button
+        className="flex w-full min-w-0 items-center gap-2 rounded-nav px-1 py-1.5 text-start type-body-reduced text-primary hover:bg-quinary aria-expanded:bg-quinary"
+        aria-haspopup="menu"
+        aria-expanded={anchor !== null}
+        onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}
+      >
+        <Avatar src={user.avatarUrl} name={user.name} size={24} />
+        <span className="min-w-0 flex-1 truncate">{user.name}</span>
+        <ChevronsUpDown size={14} strokeWidth={2} className="flex-none text-secondary" />
+      </button>
+      {anchor && (
+        <Menu anchor={anchor} placement="above-start" onClose={close} label="SoundCloud Account">
+          <MenuHeader>@{user.handle}</MenuHeader>
+          <MenuItem
+            onSelect={() => {
+              close();
+              navigate(`/soundcloud/artist/${encodeURIComponent(user.id)}`);
+            }}
+          >
+            View Profile
+          </MenuItem>
+          <MenuItem
+            onSelect={() => {
+              close();
+              navigate('/soundcloud/playlist/likes');
+            }}
+          >
+            Liked Tracks
+          </MenuItem>
+          <MenuItem
+            onSelect={() => {
+              close();
+              setCatalogSource('youtube');
+            }}
+          >
+            Switch to YouTube Music
+          </MenuItem>
+          <MenuSeparator />
+          <MenuItem
+            destructive
+            onSelect={() => {
+              close();
+              connect.mutate(false);
+            }}
+          >
+            Disconnect SoundCloud
+          </MenuItem>
+        </Menu>
+      )}
+    </>
+  );
+}
+
 /**
- * The sidebar's account control: avatar and name when signed in,
- * or a white "Continue with Google" capsule when signed out.
- *
- * There is no sign-in form (prompt §5.3): BitChord uses the YouTube session
- * this browser already has, through the extension. "Continue with Google" opens
- * Google's own sign-in; the extension notices the new session and this updates itself.
+ * The sidebar's account control: reflects whichever catalog is currently active
+ * (YouTube Music or SoundCloud), showing the signed-in user or sign-in capsule.
  */
 export function AccountButton() {
+  const catalog = useEffectiveCatalogSource();
   const status = useYtAuth();
   const select = useSelectChannel();
   const connect = useSetConnected();
@@ -64,6 +194,8 @@ export function AccountButton() {
   // won't change that, so the button becomes Google's own sign-in instead.
   const [retryFailed, setRetryFailed] = useState(false);
   const close = useCallback(() => setAnchor(null), []);
+
+  if (catalog === 'soundcloud') return <SoundCloudAccountButton />;
 
   if (status.state !== 'ready') return null;
   const { auth } = status;
@@ -117,7 +249,6 @@ export function AccountButton() {
   return (
     <>
       <button
-        // Signed in: a 24px avatar and the name, opening the account menu.
         className="flex w-full min-w-0 items-center gap-2 rounded-nav px-1 py-1.5 text-start type-body-reduced text-primary hover:bg-quinary aria-expanded:bg-quinary"
         aria-haspopup="menu"
         aria-expanded={anchor !== null}

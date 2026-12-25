@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useSuggestions } from '@/data/music/queries';
 import type { MusicItem } from '@/data/music/types';
+import { useSoundCloudSuggestions } from '@/data/soundcloud/queries';
 import { Artwork } from './Artwork';
 import { hrefFor } from './links';
 import { playTrack, toTrack } from './play';
@@ -15,14 +16,24 @@ type Option = { kind: 'query'; text: string; typed: string; rest: string } | { k
  * a glass dropdown of completions, then artist, album and song suggestions.
  * Arrow keys move through it; Enter picks; Escape closes.
  */
-export function SearchField({ initial, onSearch }: { initial: string; onSearch: (query: string) => void }) {
+export function SearchField({
+  initial,
+  scope = 'music',
+  onSearch,
+}: {
+  initial: string;
+  scope?: 'music' | 'soundcloud' | 'addons';
+  onSearch: (query: string) => void;
+}) {
   const [value, setValue] = useState(initial);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
   const navigate = useNavigate();
-  const suggestions = useSuggestions(open ? value : '');
+  const isSc = scope === 'soundcloud';
+  const ytSuggestions = useSuggestions(open && !isSc && scope !== 'addons' ? value : '');
+  const scSuggestions = useSoundCloudSuggestions(open ? value : '', isSc);
   // A suggestion's track menu takes focus when it opens (Menu focuses its
   // first item), which would otherwise read as the field blurring and close
   // the dropdown under the open menu. While a menu is open the blur close is
@@ -37,10 +48,25 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
 
   useEffect(() => setValue(initial), [initial]);
 
-  const options: Option[] = [
-    ...(suggestions.data?.queries ?? []).map((q) => ({ kind: 'query' as const, ...q })),
-    ...(suggestions.data?.items ?? []).map((item) => ({ kind: 'item' as const, item })),
-  ];
+  const scQueryOptions = (scSuggestions.data ?? []).map((text) => {
+    const trimmed = value.trim();
+    const match = trimmed && text.toLowerCase().startsWith(trimmed.toLowerCase());
+    return {
+      kind: 'query' as const,
+      text,
+      typed: match ? text.slice(0, trimmed.length) : '',
+      rest: match ? text.slice(trimmed.length) : text,
+    };
+  });
+
+  const options: Option[] = isSc
+    ? scQueryOptions
+    : scope === 'addons'
+      ? []
+      : [
+          ...(ytSuggestions.data?.queries ?? []).map((q) => ({ kind: 'query' as const, ...q })),
+          ...(ytSuggestions.data?.items ?? []).map((item) => ({ kind: 'item' as const, item })),
+        ];
   const showList = open && value.trim().length > 0 && options.length > 0;
 
   const pick = (option: Option | undefined) => {
@@ -184,5 +210,17 @@ const lockupCols = 'grid-cols-[46px_minmax(0,1fr)]';
 const lockupMenuCols = 'grid-cols-[46px_minmax(0,1fr)_auto]';
 
 function kindLabel(kind: MusicItem['kind']): string {
-  return { song: 'Song', video: 'Video', album: 'Album', playlist: 'Playlist', 'spotify-playlist': 'Spotify Playlist', artist: 'Artist', episode: 'Episode', podcast: 'Podcast', unknown: '' }[kind];
+  return {
+    song: 'Song',
+    video: 'Video',
+    album: 'Album',
+    playlist: 'Playlist',
+    'spotify-playlist': 'Spotify Playlist',
+    'soundcloud-playlist': 'SoundCloud Playlist',
+    'soundcloud-artist': 'SoundCloud Artist',
+    artist: 'Artist',
+    episode: 'Episode',
+    podcast: 'Podcast',
+    unknown: '',
+  }[kind];
 }

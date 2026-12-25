@@ -14,12 +14,21 @@ vi.mock('@/data/spotify/queries', () => ({
   useSpotifyPlaylists: () => ({ data: [] }),
 }));
 
+vi.mock('@/data/soundcloud/queries', () => ({
+  useSoundCloudPlaylists: () => ({ data: [] }),
+}));
+
 vi.mock('@/extension/useExtensionUpdate', () => ({
   useExtensionUpdate: () => ({ state: 'current' }),
 }));
 
 vi.mock('@/extension/useSpotifyAuth', () => ({
   useSpotifySignedIn: () => false,
+}));
+
+vi.mock('@/extension/useSoundCloudAuth', () => ({
+  useSoundCloudAvailable: () => false,
+  useSoundCloudSignedIn: () => false,
 }));
 
 vi.mock('./AccountButton', () => ({

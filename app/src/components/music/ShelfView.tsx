@@ -158,6 +158,7 @@ export const trackItem = (track: Track): MusicItem => ({
   wide: track.video ?? false,
   durationSec: track.durationSec,
   explicit: track.explicit,
+  preview: track.preview,
 });
 
 /**

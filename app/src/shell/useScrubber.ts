@@ -20,6 +20,8 @@ export function clock(seconds: number): string {
 export interface UseScrubberOptions {
   /** Fade out elapsed/remaining timestamps while "Mixing" replaces them (fullscreen); miniplayer keeps them hover-only. */
   hideTimestampsDuringMix?: boolean;
+  /** Render and clip a SoundCloud waveform element in sync with the seek progress. */
+  hasWaveform?: boolean;
 }
 
 /**
@@ -27,8 +29,12 @@ export interface UseScrubberOptions {
  * fill bar directly and updating the time spans once per second: no React state
  * per frame. Shared by the LCD and the full-screen player.
  */
-export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = true }: UseScrubberOptions = {}) {
+export function useScrubber(
+  pausedByHost = false,
+  { hideTimestampsDuringMix = true, hasWaveform = false }: UseScrubberOptions = {},
+) {
   const bar = useRef<HTMLDivElement>(null);
+  const waveformFill = useRef<HTMLDivElement>(null);
   const elapsed = useRef<HTMLSpanElement>(null);
   const remaining = useRef<HTMLSpanElement>(null);
   /** "Mixing", in the times' or badge's place while a blend runs (the phone's MixingLabel). */
@@ -54,7 +60,8 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
   useEffect(() => {
     const audio = getAudio();
     const element = bar.current;
-    if (!element || (!audio && !nowPlaying)) return;
+    const waveform = waveformFill.current;
+    if ((!element && !waveform) || (!audio && !nowPlaying)) return;
     let frame = 0;
     let lastElapsed = '';
     let lastRemaining = '';
@@ -76,9 +83,12 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
       const mix = stepSharedMix(performance.now(), beat, paused);
       // Only the dragged bar gives up the mix's cover, to show where the drag is.
       const progress = dragging !== null ? base : base + (1 - base) * mix.cover;
-      element.style.transform = `scaleX(${progress})`;
+      if (element) element.style.transform = `scaleX(${progress})`;
+      if (waveform) waveform.style.clipPath = `inset(0 ${((1 - progress) * 100).toFixed(3)}% 0 0)`;
       if (mix.active || lastMixActive) {
-        element.style.opacity = mix.active ? String(mix.alpha) : '';
+        const nextOpacity = mix.active ? String(mix.alpha) : '';
+        if (element) element.style.opacity = nextOpacity;
+        if (waveform) waveform.style.opacity = nextOpacity;
         if (mixLabel.current) {
           if (hideTimestampsDuringMix) {
             for (const span of [elapsed.current, remaining.current]) {
@@ -127,7 +137,8 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
     };
     draw();
     const resetMixStyles = () => {
-      element.style.opacity = '';
+      if (element) element.style.opacity = '';
+      if (waveform) waveform.style.opacity = '';
       if (mixLabel.current) {
         if (hideTimestampsDuringMix) {
           for (const span of [elapsed.current, remaining.current]) {
@@ -162,7 +173,7 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
       audio.removeEventListener('seeked', onSeeked);
       resetMixStyles();
     };
-  }, [status, deck, dragging, mixing, exclusiveActive, pausedByHost, hideTimestampsDuringMix, nowPlaying?.videoId, nowPlaying?.durationSec]);
+  }, [status, deck, dragging, mixing, exclusiveActive, pausedByHost, hideTimestampsDuringMix, hasWaveform, nowPlaying?.videoId, nowPlaying?.durationSec]);
 
   const fractionAt = (event: React.PointerEvent<HTMLElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -191,5 +202,5 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
     onPointerCancel: () => setDragging(null),
   };
 
-  return { bar, elapsed, remaining, mixLabel, qualityLabel, dragging: dragging !== null, handlers };
+  return { bar, waveformFill, elapsed, remaining, mixLabel, qualityLabel, dragging: dragging !== null, handlers };
 }

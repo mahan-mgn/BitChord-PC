@@ -1,6 +1,7 @@
 import { albumHref, artistHref } from '@/components/music/links';
 import { fetchTrackLinks, findArtistPageId } from '@/data/music/api';
 import type { AlbumRef, ArtistRef } from '@/data/music/types';
+import { isSoundCloudKey } from '@/data/soundcloud/api';
 import { isExactArtistMatch, normalizedArtistName } from '@/lib/artistCredits';
 import { queryClient } from '@/lib/queryClient';
 
@@ -11,8 +12,9 @@ function trackLinks(videoId: string) {
     .catch(() => null);
 }
 
-function searchHref(query: string): string {
-  return `/search?q=${encodeURIComponent(query)}`;
+function searchHref(query: string, soundCloud = false): string {
+  const encoded = `q=${encodeURIComponent(query)}`;
+  return soundCloud ? `/search?${encoded}&in=soundcloud` : `/search?${encoded}`;
 }
 
 /** Resolves the track's album route, or null if the track does not belong to an album. */
@@ -29,7 +31,7 @@ export async function resolveAlbumHref(videoId: string, album: AlbumRef | null):
  * album at all (a video) opens a search for it instead.
  */
 export async function albumPageFor(videoId: string, album: AlbumRef | null, fallbackQuery: string): Promise<string> {
-  return (await resolveAlbumHref(videoId, album)) ?? searchHref(fallbackQuery);
+  return (await resolveAlbumHref(videoId, album)) ?? searchHref(fallbackQuery, isSoundCloudKey(videoId));
 }
 
 /**
@@ -41,6 +43,7 @@ export async function albumPageFor(videoId: string, album: AlbumRef | null, fall
  */
 export async function artistPageFor(videoId: string, credit: ArtistRef): Promise<string> {
   if (credit.id) return artistHref(credit.id)!;
+  if (isSoundCloudKey(videoId)) return searchHref(credit.name, true);
   const linked = await trackLinks(videoId);
   const stated = linked?.artists.find((a) => a.id && isExactArtistMatch(a.name, credit.name));
   if (stated) return artistHref(stated.id)!;

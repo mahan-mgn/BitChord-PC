@@ -1,27 +1,42 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router';
+import type { SoundCloudPlaylist, SoundCloudSearchKind, SoundCloudTrack, SoundCloudUser } from '@bitchord/shared/bridge';
 import { searchAddons } from '@/addons/resolve';
 import { addonName, ensureAddonsLoaded, useAddons } from '@/addons/store';
-import { TrackList } from '@/components/music/TrackList';
-import { config } from '@/config';
-import type { Track } from '@/data/music/types';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { Artwork } from '@/components/music/Artwork';
 import { CategoryTiles } from '@/components/music/CategoryTiles';
-import { hrefFor } from '@/components/music/links';
-import { playTrack, toTrack } from '@/components/music/play';
+import { CircleLockup, SquareLockup } from '@/components/music/Lockups';
+import { PlayingIndicator } from '@/components/music/PlayingIndicator';
 import { SearchField } from '@/components/music/SearchField';
 import { Shelves } from '@/components/music/ShelfView';
-import { TrackMenu } from '@/components/music/TrackMenu';
 import { EmptyState, LoadError, NeedsExtension } from '@/components/music/States';
-import { useCategories, useSearch, useYouTubeReady } from '@/data/music/queries';
-import type { MusicItem, SearchResults, Shelf } from '@/data/music/types';
+import { TrackList } from '@/components/music/TrackList';
+import { TrackMenu } from '@/components/music/TrackMenu';
+import { hrefFor } from '@/components/music/links';
 import { isMusicItemCurrent, isTrackRowCurrent } from '@/components/music/nowPlayingMatch';
-import { PlayingIndicator } from '@/components/music/PlayingIndicator';
+import { playTrack, toTrack } from '@/components/music/play';
 import { SkeletonBlock, SkeletonLine } from '@/components/Skeleton';
+import { config } from '@/config';
+import { useCategories, useSearch, useYouTubeReady } from '@/data/music/queries';
+import type { MusicItem, SearchResults, Shelf, Track } from '@/data/music/types';
+import {
+  filterVisibleSoundCloudTracks,
+  isSoundCloudUrl,
+  searchSoundCloud,
+  soundCloudPlaylistToMusicItem,
+  soundCloudTrackToMusicItem,
+  soundCloudTrackToTrack,
+  soundCloudUserToMusicItem,
+} from '@/data/soundcloud/api';
+import { soundCloudCategoryGroups } from '@/data/soundcloud/catalog';
+import { useSoundCloudSearch, useSoundCloudSelections } from '@/data/soundcloud/queries';
+import { useSoundCloudAvailable } from '@/extension/useSoundCloudAuth';
 import { ShelfSkeleton } from '@/skeletons/ShelfSkeleton';
+import { useEffectiveCatalogSource } from '@/state/catalog';
 import { usePlayer } from '@/state/player';
+import { seeAllGrid, seeAllTracks } from './pageStyles';
 
 const KIND_LABEL: Record<MusicItem['kind'], string> = {
   song: 'Song',
@@ -29,6 +44,8 @@ const KIND_LABEL: Record<MusicItem['kind'], string> = {
   album: 'Album',
   playlist: 'Playlist',
   'spotify-playlist': 'Spotify Playlist',
+  'soundcloud-playlist': 'SoundCloud Playlist',
+  'soundcloud-artist': 'SoundCloud Artist',
   artist: 'Artist',
   episode: 'Episode',
   podcast: 'Podcast',
@@ -49,12 +66,8 @@ function shelvesFor(results: SearchResults): Shelf[] {
 }
 
 const sectionTitle = 'mx-(--body-gutter) mt-3 type-title-2-emphasized';
-// Top Results: 3 columns, gap 20px; 118px cards with 90px artwork.
 const topGrid =
   'mx-(--body-gutter) mt-3 mb-8 grid grid-cols-3 gap-5 max-lg:grid-cols-2 max-[607px]:grid-cols-[minmax(0,1fr)] max-[607px]:gap-1';
-// The card is a relative box and the play/link layer fills it: a playable
-// item's track menu is a sibling over the card's bottom-right corner, because a
-// button can't be nested inside the card's own link or button.
 const topCard = 'group/top relative rounded-[8px] bg-quinary hover:bg-quaternary';
 const top =
   'grid min-h-[118px] w-full grid-cols-[90px_minmax(0,1fr)] items-center gap-x-3.5 px-3 py-3.5 text-left';
@@ -85,7 +98,7 @@ function TopResult({ item }: { item: MusicItem }) {
           src={item.thumbnail}
           displayWidth={90}
           aspect={item.wide ? 16 / 9 : 1}
-          radius={item.kind === 'artist' ? '50%' : 'var(--radius-artwork-small)'}
+          radius={item.kind === 'artist' || item.kind === 'soundcloud-artist' ? '50%' : 'var(--radius-artwork-small)'}
         />
         {current && (
           <PlayingIndicator
@@ -97,7 +110,14 @@ function TopResult({ item }: { item: MusicItem }) {
       <div className={playable ? `${topText} pr-9` : topText}>
         <span className="line-clamp-2 type-title-3">{item.title}</span>
         <span className="truncate type-callout text-secondary">
-          {[KIND_LABEL[item.kind], item.kind === 'artist' ? null : item.artists.map((a) => a.name).join(', ')].filter(Boolean).join(' · ')}
+          {[
+            KIND_LABEL[item.kind],
+            item.kind === 'artist' || item.kind === 'soundcloud-artist'
+              ? null
+              : item.artists.map((a) => a.name).join(', '),
+          ]
+            .filter(Boolean)
+            .join(' · ')}
         </span>
       </div>
     </>
@@ -215,23 +235,305 @@ function AddonResults({ query }: { query: string }) {
   );
 }
 
+type SearchScope = 'music' | 'soundcloud' | 'addons';
+
+const SC_FILTERS: { id: SoundCloudSearchKind; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'tracks', label: 'Tracks' },
+  { id: 'albums', label: 'Albums' },
+  { id: 'playlists', label: 'Playlists' },
+  { id: 'users', label: 'Artists' },
+];
+
+const SC_SEARCH_PAGE_SIZE = 25;
+
+function dedupeById<T extends { id: string }>(items: T[]): T[] {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
+}
+
+function SoundCloudResults({ query }: { query: string }) {
+  const hidePreviews = useAddons((s) => s.hideSoundCloudPreviews);
+  const [filter, setFilter] = useState<SoundCloudSearchKind>('all');
+  const [extraTracks, setExtraTracks] = useState<SoundCloudTrack[]>([]);
+  const [extraAlbums, setExtraAlbums] = useState<SoundCloudPlaylist[]>([]);
+  const [extraPlaylists, setExtraPlaylists] = useState<SoundCloudPlaylist[]>([]);
+  const [extraUsers, setExtraUsers] = useState<SoundCloudUser[]>([]);
+  const [rawOffset, setRawOffset] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [exhausted, setExhausted] = useState(false);
+
+  useEffect(() => {
+    setExtraTracks([]);
+    setExtraAlbums([]);
+    setExtraPlaylists([]);
+    setExtraUsers([]);
+    setRawOffset(0);
+    setExhausted(false);
+  }, [query, filter]);
+
+  const search = useSoundCloudSearch(query, filter, SC_SEARCH_PAGE_SIZE, 0);
+  const isUrl = isSoundCloudUrl(query);
+
+  const filterBar = !isUrl && (
+    <div className="mx-(--body-gutter) mt-3 mb-2 flex flex-wrap items-center gap-2">
+      {SC_FILTERS.map((f) => {
+        const active = filter === f.id;
+        return (
+          <button
+            key={f.id}
+            type="button"
+            aria-pressed={active}
+            onClick={() => setFilter(f.id)}
+            className={
+              active
+                ? 'rounded-pill bg-pill-bg px-3.5 py-1.5 type-callout-emphasized text-pill transition-opacity'
+                : 'rounded-pill bg-quinary px-3.5 py-1.5 type-callout text-secondary transition-colors hover:bg-quaternary hover:text-primary'
+            }
+          >
+            {f.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  if (search.isError) {
+    return (
+      <>
+        {filterBar}
+        <LoadError error={search.error} onRetry={() => void search.refetch()} />
+      </>
+    );
+  }
+  if (!search.data) {
+    return (
+      <>
+        {filterBar}
+        <ResultsSkeleton />
+      </>
+    );
+  }
+
+  const tracks = dedupeById([...search.data.tracks, ...extraTracks]);
+  const visibleTracks = isUrl ? tracks : filterVisibleSoundCloudTracks(tracks, hidePreviews);
+  const albums = dedupeById([...(search.data.albums ?? []), ...extraAlbums]);
+  const playlists = dedupeById([...search.data.playlists, ...extraPlaylists]);
+  const users = dedupeById([...search.data.users, ...extraUsers]);
+
+  const pageSize = filter === 'tracks' ? SC_SEARCH_PAGE_SIZE : Math.min(SC_SEARCH_PAGE_SIZE, 15);
+  const initialCount =
+    filter === 'tracks'
+      ? search.data.tracks.length
+      : filter === 'albums'
+        ? (search.data.albums ?? []).length
+        : filter === 'playlists'
+          ? search.data.playlists.length
+          : filter === 'users'
+            ? search.data.users.length
+            : 0;
+  const currentOffset = rawOffset > 0 ? rawOffset : initialCount;
+  const hasMore = filter !== 'all' && !isUrl && !exhausted && initialCount >= pageSize;
+
+  const loadMore = async () => {
+    if (loadingMore || !hasMore || isUrl) return;
+    setLoadingMore(true);
+    try {
+      const next = await searchSoundCloud(query, filter, SC_SEARCH_PAGE_SIZE, currentOffset);
+      if (filter === 'tracks') {
+        const received = next.tracks;
+        const merged = dedupeById([...tracks, ...received]);
+        setExtraTracks((prev) => dedupeById([...prev, ...received]));
+        setRawOffset(currentOffset + received.length);
+        if (received.length < pageSize || merged.length === tracks.length) setExhausted(true);
+      } else if (filter === 'albums') {
+        const received = next.albums ?? [];
+        const merged = dedupeById([...albums, ...received]);
+        setExtraAlbums((prev) => dedupeById([...prev, ...received]));
+        setRawOffset(currentOffset + received.length);
+        if (received.length < pageSize || merged.length === albums.length) setExhausted(true);
+      } else if (filter === 'playlists') {
+        const received = next.playlists;
+        const merged = dedupeById([...playlists, ...received]);
+        setExtraPlaylists((prev) => dedupeById([...prev, ...received]));
+        setRawOffset(currentOffset + received.length);
+        if (received.length < pageSize || merged.length === playlists.length) setExhausted(true);
+      } else if (filter === 'users') {
+        const received = next.users;
+        const merged = dedupeById([...users, ...received]);
+        setExtraUsers((prev) => dedupeById([...prev, ...received]));
+        setRawOffset(currentOffset + received.length);
+        if (received.length < pageSize || merged.length === users.length) setExhausted(true);
+      }
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  if (filter !== 'all' && !isUrl) {
+    const empty =
+      (filter === 'tracks' && !visibleTracks.length) ||
+      (filter === 'albums' && !albums.length) ||
+      (filter === 'playlists' && !playlists.length) ||
+      (filter === 'users' && !users.length);
+    return (
+      <>
+        {filterBar}
+        {empty ? (
+          <EmptyState title="No Results" detail={`Nothing on SoundCloud for “${query}”.`} />
+        ) : (
+          <>
+            {filter === 'tracks' && (
+              <div className={seeAllTracks}>
+                <TrackList
+                  tracks={visibleTracks.map((t, i) => soundCloudTrackToTrack(t, i + 1))}
+                  variant="playlist"
+                  source={{ title: `SoundCloud: ${query}`, type: 'search' }}
+                />
+              </div>
+            )}
+            {(filter === 'albums' || filter === 'playlists') && (
+              <ul className={seeAllGrid}>
+                {(filter === 'albums' ? albums : playlists).map((pl) => (
+                  <li key={pl.id}>
+                    <SquareLockup item={soundCloudPlaylistToMusicItem(pl)} />
+                  </li>
+                ))}
+              </ul>
+            )}
+            {filter === 'users' && (
+              <ul className={seeAllGrid}>
+                {users.map((u) => (
+                  <li key={u.id}>
+                    <CircleLockup item={soundCloudUserToMusicItem(u)} />
+                  </li>
+                ))}
+              </ul>
+            )}
+            {hasMore && (
+              <div className="mx-(--body-gutter) my-6 flex justify-center">
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={() => void loadMore()}
+                  className="rounded-pill bg-quinary px-5 py-2 type-callout-emphasized text-primary hover:bg-quaternary disabled:opacity-50"
+                >
+                  {loadingMore ? 'Loading…' : 'Load more'}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </>
+    );
+  }
+
+  const trackItems = visibleTracks.map(soundCloudTrackToMusicItem);
+  const albumItems = albums.map(soundCloudPlaylistToMusicItem);
+  const playlistItems = playlists.map(soundCloudPlaylistToMusicItem);
+  const userItems = users.map(soundCloudUserToMusicItem);
+  const top: MusicItem[] = [
+    ...trackItems.slice(0, 3),
+    ...userItems.slice(0, 1),
+    ...albumItems.slice(0, 1),
+    ...playlistItems.slice(0, 1),
+  ].slice(0, 6);
+  const shelf = (title: string, items: MusicItem[], layout: Shelf['layout']): Shelf | null =>
+    items.length ? { title, strapline: null, layout, items, seeAll: null } : null;
+  const shelves: Shelf[] = [
+    shelf('Tracks', trackItems, 'tracks'),
+    shelf('Artists', userItems, 'circle'),
+    shelf('Albums', albumItems, 'square'),
+    shelf('Playlists', playlistItems, 'square'),
+  ].filter((s): s is Shelf => !!s);
+
+  if (!top.length && !shelves.length) {
+    return (
+      <>
+        {filterBar}
+        <EmptyState
+          title="No Results"
+          detail={
+            isUrl ? 'Could not resolve that SoundCloud link.' : `Nothing on SoundCloud for “${query}”.`
+          }
+        />
+      </>
+    );
+  }
+  return (
+    <>
+      {filterBar}
+      {top.length > 0 && (
+        <section aria-label="Top Results">
+          <h2 className={sectionTitle}>Top Results</h2>
+          <div className={topGrid}>
+            {top.map((item) => (
+              <TopResult key={`${item.kind}:${item.id}`} item={item} />
+            ))}
+          </div>
+        </section>
+      )}
+      <Shelves shelves={shelves} />
+    </>
+  );
+}
+
+function SoundCloudLanding() {
+  const selections = useSoundCloudSelections();
+  const selectionShelves: Shelf[] = (selections.data ?? [])
+    .filter((s) => s.playlists.length > 0)
+    .map((s) => ({
+      title: s.title,
+      strapline: s.description,
+      layout: 'square' as const,
+      items: s.playlists.map(soundCloudPlaylistToMusicItem),
+      seeAll: null,
+    }));
+
+  return (
+    <>
+      <CategoryTiles groups={soundCloudCategoryGroups()} />
+      {selections.data && selectionShelves.length > 0 && <Shelves shelves={selectionShelves} />}
+    </>
+  );
+}
+
 const scopeButton =
   'rounded-[7px] px-3 py-[3px] type-callout-emphasized text-secondary aria-pressed:bg-segmented-selected aria-pressed:text-primary aria-pressed:shadow-[0_1px_3px_rgb(0_0_0/0.12)]';
 
-/** YouTube Music or your addons, under the field (the phone's search source chips). Desktop, with an addon on. */
-function ScopePicker({ scope, onChange }: { scope: 'music' | 'addons'; onChange: (scope: 'music' | 'addons') => void }) {
-  const anyAddon = useAddons((s) => s.sources.some((x) => x.enabled));
-  useEffect(() => void ensureAddonsLoaded(), []);
-  if (!config.desktop || !anyAddon) return null;
+/** YouTube Music, SoundCloud, or your addons, under the field (the phone's search source chips). */
+function ScopePicker({
+  scope,
+  showSoundCloud,
+  showAddons,
+  onChange,
+}: {
+  scope: SearchScope;
+  showSoundCloud: boolean;
+  showAddons: boolean;
+  onChange: (scope: SearchScope) => void;
+}) {
+  if (!showSoundCloud && !showAddons) return null;
   return (
     <div className="mx-(--body-gutter) mt-1 flex">
       <div className="inline-flex gap-0.5 rounded-[9px] bg-segmented p-0.5" role="group" aria-label="Search in">
         <button className={scopeButton} aria-pressed={scope === 'music'} onClick={() => onChange('music')}>
           YouTube Music
         </button>
-        <button className={scopeButton} aria-pressed={scope === 'addons'} onClick={() => onChange('addons')}>
-          Addons
-        </button>
+        {showSoundCloud && (
+          <button className={scopeButton} aria-pressed={scope === 'soundcloud'} onClick={() => onChange('soundcloud')}>
+            SoundCloud
+          </button>
+        )}
+        {showAddons && (
+          <button className={scopeButton} aria-pressed={scope === 'addons'} onClick={() => onChange('addons')}>
+            Addons
+          </button>
+        )}
       </div>
     </div>
   );
@@ -241,27 +543,55 @@ function ScopePicker({ scope, onChange }: { scope: 'music' | 'addons'; onChange:
 export default function SearchPage() {
   const { missing } = useYouTubeReady();
   const [params, setParams] = useSearchParams();
+  const catalog = useEffectiveCatalogSource();
+  const anyAddon = useAddons((s) => s.sources.some((x) => x.enabled));
+  const soundCloudEnabled = useAddons((s) => s.soundCloudEnabled);
+  const soundCloudAvailable = useSoundCloudAvailable();
+  useEffect(() => void ensureAddonsLoaded(), []);
+  const showAddons = config.desktop && anyAddon;
+  const showSoundCloud = soundCloudAvailable && soundCloudEnabled;
   const query = params.get('q') ?? '';
-  const scope = config.desktop && params.get('in') === 'addons' ? 'addons' : 'music';
+  const requestedScope = params.get('in');
+  const defaultScope: SearchScope = showSoundCloud && catalog === 'soundcloud' ? 'soundcloud' : 'music';
+  const scope: SearchScope =
+    requestedScope === 'addons' && showAddons
+      ? 'addons'
+      : requestedScope === 'soundcloud' && showSoundCloud
+        ? 'soundcloud'
+        : requestedScope === 'music'
+          ? 'music'
+          : showSoundCloud && isSoundCloudUrl(query)
+            ? 'soundcloud'
+            : defaultScope;
   const setSearch = (q: string, nextScope = scope) =>
-    setParams({ ...(q ? { q } : {}), ...(nextScope === 'addons' ? { in: 'addons' } : {}) });
+    setParams({
+      ...(q ? { q } : {}),
+      ...(nextScope !== defaultScope || requestedScope ? { in: nextScope } : {}),
+    });
 
   return (
     <>
-      {/*
-        The sticky scope bar holding the field (report §6: 62px, padding 12px 0). Its glass sits on
-        a layer behind it, not on the bar: an element with a backdrop-filter is a backdrop root, so
-        the suggestions inside it could only blur the bar itself and showed the page underneath unblurred.
-      */}
       <div className="sticky top-0 z-[calc(var(--z-default)+5)] flex justify-center px-(--body-gutter) py-3 before:absolute before:inset-0 before:-z-1 before:bg-header-material before:[backdrop-filter:saturate(180%)_blur(20px)]">
-        <SearchField initial={query} onSearch={(q) => setSearch(q)} />
+        <SearchField
+          initial={query}
+          scope={scope}
+          onSearch={(q) => setSearch(q, showSoundCloud && isSoundCloudUrl(q) ? 'soundcloud' : scope)}
+        />
       </div>
-      <ScopePicker scope={scope} onChange={(next) => setSearch(query, next)} />
+      <ScopePicker scope={scope} showSoundCloud={showSoundCloud} showAddons={showAddons} onChange={(next) => setSearch(query, next)} />
       {scope === 'addons' ? (
         query ? (
           <AddonResults query={query} />
         ) : (
           <EmptyState title="Search Your Addons" detail="Songs straight from your addons, in the quality they offer." />
+        )
+      ) : scope === 'soundcloud' ? (
+        !soundCloudAvailable ? (
+          <NeedsExtension what="and search SoundCloud" />
+        ) : query ? (
+          <SoundCloudResults query={query} />
+        ) : (
+          <SoundCloudLanding />
         )
       ) : missing ? (
         <NeedsExtension what="and search YouTube Music" />

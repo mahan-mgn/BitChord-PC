@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { highestArtwork } from '../lib/artwork';
 import { tagAudioFile } from './mediaTagger';
 
 const decoder = new TextDecoder();
@@ -221,5 +222,82 @@ describe('mediaTagger', () => {
     const covrData = parseMp4Children(tagged, ilstItems.find((b) => b.type === 'covr')!.content, ilstItems.find((b) => b.type === 'covr')!.end)[0]!;
     expect(readU32Be(tagged, covrData.content)).toBe(14); // PNG indicator
     expect(tagged.subarray(covrData.content + 8, covrData.end)).toEqual(coverPng);
+  });
+
+  it('embeds ID3v2.3 frames and cover artwork into MP3 while upgrading SoundCloud artwork to 500x500', () => {
+    const oldBody = encoder.encode('OLDTAG');
+    const oldHeader = new Uint8Array(10 + oldBody.byteLength);
+    oldHeader.set(encoder.encode('ID3'), 0);
+    oldHeader[3] = 3;
+    oldHeader[9] = oldBody.byteLength;
+    oldHeader.set(oldBody, 10);
+    const mp3Frames = new Uint8Array([0xff, 0xfb, 0x90, 0x00, 0x11, 0x22, 0x33]);
+    const rawMp3 = concat(oldHeader, mp3Frames);
+    const coverJpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+    const tagged = tagAudioFile(rawMp3, 'mp3', {
+      title: 'Midnight Drive',
+      artist: 'DJ Echo',
+      album: 'Synthwave',
+      albumArtist: 'DJ Echo',
+      trackNumber: 4,
+      genre: 'Electronic',
+      year: '2026-04-01',
+      lyrics: '[00:02.00]Night falls',
+      cover: coverJpg,
+      coverIsPng: false,
+    });
+
+    expect(decoder.decode(tagged.subarray(0, 3))).toBe('ID3');
+    expect(tagged[3]).toBe(3);
+    const tagSize =
+      ((tagged[6]! & 0x7f) << 21) |
+      ((tagged[7]! & 0x7f) << 14) |
+      ((tagged[8]! & 0x7f) << 7) |
+      (tagged[9]! & 0x7f);
+    expect(tagged.subarray(10 + tagSize)).toEqual(mp3Frames);
+
+    // Verify all expected frames are emitted in order
+    const frameIds: string[] = [];
+    let pos = 10;
+    const end = 10 + tagSize;
+    while (pos + 10 <= end) {
+      const id = decoder.decode(tagged.subarray(pos, pos + 4));
+      const len = readU32Be(tagged, pos + 4);
+      frameIds.push(id);
+      pos += 10 + len;
+    }
+    expect(frameIds).toEqual(['TIT2', 'TPE1', 'TALB', 'TPE2', 'TRCK', 'TCON', 'TYER', 'USLT', 'APIC']);
+    expect(highestArtwork('https://i1.sndcdn.com/artworks-abc-large.jpg')).toBe(
+      'https://i1.sndcdn.com/artworks-abc-t500x500.jpg',
+    );
+  });
+
+  it('emits optional SoundCloud metadata frames (TBPM, TPUB, COMM, TXXX) into MP3 tags', () => {
+    const mp3Frames = new Uint8Array([0xff, 0xfb, 0x90, 0x00, 0x11, 0x22, 0x33]);
+    const tagged = tagAudioFile(mp3Frames, 'mp3', {
+      title: 'Club Mix',
+      artist: 'DJ Pulse',
+      bpm: 128,
+      label: 'Pulse Records',
+      comment: 'Live set recording',
+      sourceUrl: 'https://soundcloud.com/djpulse/club-mix',
+    });
+    const tagSize =
+      ((tagged[6]! & 0x7f) << 21) |
+      ((tagged[7]! & 0x7f) << 14) |
+      ((tagged[8]! & 0x7f) << 7) |
+      (tagged[9]! & 0x7f);
+    const frameIds: string[] = [];
+    let pos = 10;
+    const end = 10 + tagSize;
+    while (pos + 10 <= end) {
+      const id = decoder.decode(tagged.subarray(pos, pos + 4));
+      const len = readU32Be(tagged, pos + 4);
+      frameIds.push(id);
+      pos += 10 + len;
+    }
+    expect(frameIds).toEqual(['TIT2', 'TPE1', 'TBPM', 'TPUB', 'COMM', 'TXXX']);
+    expect(tagged.subarray(10 + tagSize)).toEqual(mp3Frames);
   });
 });

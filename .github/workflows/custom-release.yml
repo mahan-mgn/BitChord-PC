@@ -1,0 +1,138 @@
+name: Custom Release (Desktop)
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag (e.g. v1.12)
+        required: false
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (leave blank to use desktop/package.json version)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Publish Windows Installer
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Resolve version and tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          pkg_ver=$(node -p "require('./desktop/package.json').version")
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+            ver="${tag#v}"
+          else
+            ver="$pkg_ver"
+            tag="v${ver}"
+          fi
+          case "$ver" in
+            *.*.*) ;;
+            *.*) ver="${ver}.0" ;;
+            *) ver="${ver}.0.0" ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "Publishing $tag (desktop version $ver, package.json $pkg_ver)"
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Set desktop version
+        working-directory: desktop
+        env:
+          VER: ${{ steps.meta.outputs.ver }}
+        run: npm pkg set version="$VER"
+
+      - name: Typecheck
+        run: pnpm --filter @bitchord/desktop typecheck
+
+      - name: Node headers for the native audio engine
+        run: npx --yes node-gyp install
+
+      - name: Build app
+        run: pnpm --filter @bitchord/desktop build:app
+        env:
+          VITE_PARTY_SERVER_URL: ${{ secrets.VITE_PARTY_SERVER_URL || vars.VITE_PARTY_SERVER_URL || 'https://party.example.com' }}
+          BITCHORD_ADDON_AUTH_URL: ${{ secrets.BITCHORD_ADDON_AUTH_URL }}
+          BITCHORD_LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          BITCHORD_LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+
+      - name: Check native audio engine
+        run: |
+          if [ ! -f desktop/out/wasapi_exclusive.node ]; then
+            echo "::error::desktop/out/wasapi_exclusive.node wasn't built."
+            exit 1
+          fi
+
+      - name: Package Windows installer
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: pnpm exec electron-builder --win --publish never
+
+      - name: Compute checksums
+        working-directory: desktop/release
+        run: |
+          shopt -s nullglob
+          files=(*.exe)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No Windows installer (.exe) produced."
+            exit 1
+          fi
+          sha256sum "${files[@]}" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          upstream_notes=$(curl -fsSL "https://api.github.com/repos/TeamBitChord/BitChord-PC/releases/tags/${TAG}" | node -e "const fs=require('fs'); try { const d=JSON.parse(fs.readFileSync(0,'utf8')); if (d && d.body) process.stdout.write(d.body); } catch {}" || true)
+          {
+            echo "Custom BitChord Desktop build with **SoundCloud** and **performance optimizations** preserved."
+            if [ -n "$upstream_notes" ]; then
+              echo ""
+              echo "---"
+              echo "### Upstream ${TAG} Notes"
+              echo ""
+              echo "$upstream_notes"
+            fi
+          } > release-notes.md
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" desktop/release/*.exe desktop/release/SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md --latest
+          else
+            gh release create "$TAG" desktop/release/*.exe desktop/release/SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" \
+              --target main \
+              --title "BitChord PC ${TAG} (SoundCloud)" \
+              --notes-file release-notes.md \
+              --latest
+          fi

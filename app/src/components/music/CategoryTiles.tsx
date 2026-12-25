@@ -44,9 +44,10 @@ function CategoryTile({ category }: { category: Category }) {
   const { ready } = useYouTubeReady();
   const { ref, near } = useNearViewport<HTMLLIElement>();
   const [loaded, setLoaded] = useState(false);
+  const isSoundCloudTile = category.link.browseId.startsWith('sc:');
   // The same query BrowsePage runs, so borrowing the cover also warms the
   // page the tile opens — the phone caches the shelves for the same reason.
-  const browse = useQuery({ ...browseQuery(category.link), enabled: ready && near });
+  const browse = useQuery({ ...browseQuery(category.link), enabled: !isSoundCloudTile && ready && near });
   const borrowed = browse.data ? firstBrowseArtwork(browse.data) : null;
   // The URL as served is a small shelf thumbnail; stretched over a tile it
   // pixelates. Ask the CDN for the rendered size, as Artwork does

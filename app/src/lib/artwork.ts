@@ -8,6 +8,13 @@ const SQUARE_SIZES = [60, 120, 226, 544, 1200];
 export const HIGHEST_SQUARE_SIZE = SQUARE_SIZES[SQUARE_SIZES.length - 1]!;
 
 const RESIZABLE = /googleusercontent\.com|ggpht\.com/;
+const SNDCDN_HOST = /sndcdn\.com/;
+const SNDCDN_SIZE_TOKEN = /-(?:mini|tiny|small|badge|large|t67x67|t200x200|t300x300)\.(jpg|jpeg|png|webp)(\?.*)?$/i;
+
+function upgradeSoundCloudArtwork(url: string, px: number): string {
+  if (!SNDCDN_HOST.test(url) || px < 300) return url;
+  return url.replace(SNDCDN_SIZE_TOKEN, '-t500x500.$1$2').replace(/^http:\/\//i, 'https://');
+}
 
 /**
  * Asks YouTube's image CDN for a size close to what's displayed (prompt §3):
@@ -16,6 +23,10 @@ const RESIZABLE = /googleusercontent\.com|ggpht\.com/;
  * sizes and pass through unchanged.
  */
 export function sizedArtwork(url: string, cssPx: number, aspect = 1): string {
+  if (SNDCDN_HOST.test(url)) {
+    const dpr = Math.min(typeof window === 'undefined' ? 2 : window.devicePixelRatio || 1, 3);
+    return upgradeSoundCloudArtwork(url, cssPx * dpr);
+  }
   if (!RESIZABLE.test(url) || Math.abs(aspect - 1) > 0.01) return url;
   const dpr = Math.min(typeof window === 'undefined' ? 2 : window.devicePixelRatio || 1, 3);
   const needed = cssPx * dpr;
@@ -30,6 +41,7 @@ export function highestArtwork(url: string): string {
 
 /** A square artwork at an exact pixel size (Media Session, canvases). */
 export function artworkAtPixels(url: string, px: number): string {
+  if (SNDCDN_HOST.test(url)) return upgradeSoundCloudArtwork(url, px);
   if (!RESIZABLE.test(url)) return url;
   return `${url.replace(/=[^/=]*$/, '')}=w${px}-h${px}-l90-rj`;
 }

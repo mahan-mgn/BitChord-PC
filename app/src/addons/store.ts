@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { SoundCloudStreamFormat } from '@bitchord/shared/bridge';
 import { config } from '@/config';
 import { getBridge } from '@/extension/bridge';
 import { trackLog } from '@/playback/trackLog';
@@ -38,6 +39,18 @@ const SETTINGS_KEY = 'bitchord:addons';
 interface AddonsState {
   loaded: boolean;
   sources: AddonConfig[];
+  /** Built-in SoundCloud platform & search integration. */
+  soundCloudEnabled: boolean;
+  /** Also match YouTube Music tracks on SoundCloud when no higher-ranked addon has them. */
+  soundCloudMatchTracks: boolean;
+  /** Preferred SoundCloud stream format / quality tier. */
+  soundCloudStreamFormat: SoundCloudStreamFormat;
+  /** Hide 30-second snipped/preview-only SoundCloud tracks from feeds, charts, and search. */
+  hideSoundCloudPreviews: boolean;
+  /** Automatically substitute 30-second Go+ previews with a full copy from addons or YouTube Music. */
+  soundCloudAutoMatchPreviews: boolean;
+  /** Show a floating live timed-comment pill on the player as playback passes comments. */
+  soundCloudLiveComments: boolean;
   /** Play a YouTube Music track from an addon when one has it, before trying YouTube. */
   playFromAddons: boolean;
   /**
@@ -48,6 +61,12 @@ interface AddonsState {
   directSourceStream: boolean;
   /** The phone's "Track length tolerance": how far a substitute's runtime may sit from the recording's. */
   lengthSlackSec: number;
+  setSoundCloudEnabled: (on: boolean) => void;
+  setSoundCloudMatchTracks: (on: boolean) => void;
+  setSoundCloudStreamFormat: (format: SoundCloudStreamFormat) => void;
+  setHideSoundCloudPreviews: (hide: boolean) => void;
+  setSoundCloudAutoMatchPreviews: (on: boolean) => void;
+  setSoundCloudLiveComments: (on: boolean) => void;
   setPlayFromAddons: (on: boolean) => void;
   setDirectSourceStream: (on: boolean) => void;
   setLengthSlackSec: (sec: number) => void;
@@ -58,15 +77,46 @@ export const MIN_LENGTH_SLACK_SEC = 0;
 export const MAX_LENGTH_SLACK_SEC = 10;
 export const DEFAULT_LENGTH_SLACK_SEC = 5;
 
-type Settings = Pick<AddonsState, 'playFromAddons' | 'directSourceStream' | 'lengthSlackSec'>;
+type Settings = Pick<
+  AddonsState,
+  | 'soundCloudEnabled'
+  | 'soundCloudMatchTracks'
+  | 'soundCloudStreamFormat'
+  | 'hideSoundCloudPreviews'
+  | 'soundCloudAutoMatchPreviews'
+  | 'soundCloudLiveComments'
+  | 'playFromAddons'
+  | 'directSourceStream'
+  | 'lengthSlackSec'
+>;
 
 const clampSlack = (sec: number) => Math.min(MAX_LENGTH_SLACK_SEC, Math.max(MIN_LENGTH_SLACK_SEC, Math.round(sec)));
 
+function normalizeStreamFormat(value: unknown): SoundCloudStreamFormat {
+  return value === 'mp3' || value === 'opus' ? value : 'auto';
+}
+
 function loadSettings(): Settings {
-  const defaults: Settings = { playFromAddons: true, directSourceStream: false, lengthSlackSec: DEFAULT_LENGTH_SLACK_SEC };
+  const defaults: Settings = {
+    soundCloudEnabled: true,
+    soundCloudMatchTracks: false,
+    soundCloudStreamFormat: 'auto',
+    hideSoundCloudPreviews: false,
+    soundCloudAutoMatchPreviews: false,
+    soundCloudLiveComments: true,
+    playFromAddons: true,
+    directSourceStream: false,
+    lengthSlackSec: DEFAULT_LENGTH_SLACK_SEC,
+  };
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>;
     return {
+      soundCloudEnabled: saved.soundCloudEnabled ?? defaults.soundCloudEnabled,
+      soundCloudMatchTracks: saved.soundCloudMatchTracks ?? defaults.soundCloudMatchTracks,
+      soundCloudStreamFormat: normalizeStreamFormat(saved.soundCloudStreamFormat),
+      hideSoundCloudPreviews: saved.hideSoundCloudPreviews ?? defaults.hideSoundCloudPreviews,
+      soundCloudAutoMatchPreviews: saved.soundCloudAutoMatchPreviews ?? defaults.soundCloudAutoMatchPreviews,
+      soundCloudLiveComments: saved.soundCloudLiveComments ?? defaults.soundCloudLiveComments,
       playFromAddons: saved.playFromAddons ?? defaults.playFromAddons,
       directSourceStream: saved.directSourceStream ?? defaults.directSourceStream,
       lengthSlackSec: typeof saved.lengthSlackSec === 'number' ? clampSlack(saved.lengthSlackSec) : defaults.lengthSlackSec,
@@ -79,13 +129,43 @@ function loadSettings(): Settings {
 export const useAddons = create<AddonsState>()((set, get) => {
   const save = (patch: Partial<Settings>) => {
     set(patch);
-    const { playFromAddons, directSourceStream, lengthSlackSec } = get();
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ playFromAddons, directSourceStream, lengthSlackSec }));
+    const {
+      soundCloudEnabled,
+      soundCloudMatchTracks,
+      soundCloudStreamFormat,
+      hideSoundCloudPreviews,
+      soundCloudAutoMatchPreviews,
+      soundCloudLiveComments,
+      playFromAddons,
+      directSourceStream,
+      lengthSlackSec,
+    } = get();
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({
+        soundCloudEnabled,
+        soundCloudMatchTracks,
+        soundCloudStreamFormat,
+        hideSoundCloudPreviews,
+        soundCloudAutoMatchPreviews,
+        soundCloudLiveComments,
+        playFromAddons,
+        directSourceStream,
+        lengthSlackSec,
+      }),
+    );
   };
   return {
     loaded: !config.desktop,
     sources: [],
     ...loadSettings(),
+    setSoundCloudEnabled: (soundCloudEnabled) => save({ soundCloudEnabled }),
+    setSoundCloudMatchTracks: (soundCloudMatchTracks) => save({ soundCloudMatchTracks }),
+    setSoundCloudStreamFormat: (soundCloudStreamFormat) => save({ soundCloudStreamFormat: normalizeStreamFormat(soundCloudStreamFormat) }),
+    setHideSoundCloudPreviews: (hideSoundCloudPreviews) => save({ hideSoundCloudPreviews }),
+    setSoundCloudAutoMatchPreviews: (soundCloudAutoMatchPreviews) => save({ soundCloudAutoMatchPreviews }),
+    setSoundCloudLiveComments: (soundCloudLiveComments) => save({ soundCloudLiveComments }),
     setPlayFromAddons: (playFromAddons) => save({ playFromAddons }),
     setDirectSourceStream: (directSourceStream) => save({ directSourceStream }),
     setLengthSlackSec: (sec) => save({ lengthSlackSec: clampSlack(sec) }),

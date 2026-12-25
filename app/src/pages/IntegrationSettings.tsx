@@ -15,6 +15,13 @@ import {
   type DiscordStatus,
 } from '@/extension/useDiscord';
 import { useSpotifyAction, useSpotifyAuth, type SpotifyAuthStatus } from '@/extension/useSpotifyAuth';
+import {
+  openSoundCloudSignIn,
+  useRefreshSoundCloudAuth,
+  useSetSoundCloudConnected,
+  useSoundCloudAuth,
+  type SoundCloudAuthStatus,
+} from '@/extension/useSoundCloudAuth';
 import { settingsUi } from './settingsStyles';
 import { LiquidSwitch } from '@/components/LiquidSwitch';
 import { Select } from '@/components/Select';
@@ -94,6 +101,47 @@ function spotifyText(auth: SpotifyAuthStatus): string {
   if (!browserSignedIn) return 'Not signed in in this browser';
   if (!connected) return 'Disconnected';
   return signedIn ? `Signed in as ${user?.name ?? 'your account'}` : 'Couldn’t read your account';
+}
+
+export function SoundCloudIntegration() {
+  const auth = useSoundCloudAuth();
+  const connect = useSetSoundCloudConnected();
+  const retry = useRefreshSoundCloudAuth();
+  if (auth.state !== 'ready') return <span className={settingsUi.value}>{soundCloudText(auth)}</span>;
+  const { browserSignedIn, connected, signedIn } = auth.auth;
+  const action = !browserSignedIn
+    ? { label: 'Sign In', run: openSoundCloudSignIn }
+    : !connected
+      ? { label: 'Connect', run: () => connect.mutate(true) }
+      : !signedIn
+        ? { label: 'Retry', run: () => retry.mutate() }
+        : { label: 'Disconnect', run: () => connect.mutate(false) };
+  return (
+    <span className={settingsUi.value}>
+      <span title={auth.auth.problem ?? undefined}>{soundCloudText(auth)}</span>
+      <button className={settingsUi.inlineButton} onClick={action.run} disabled={connect.isPending || retry.isPending}>
+        {action.label}
+      </button>
+      {browserSignedIn && connected && !signedIn && (
+        <button className={settingsUi.inlineButton} onClick={openSoundCloudSignIn}>
+          Sign In
+        </button>
+      )}
+    </span>
+  );
+}
+
+function soundCloudText(auth: SoundCloudAuthStatus): string {
+  if (auth.state === 'checking') return 'Checking…';
+  if (auth.state === 'unavailable') return 'Not available in this version yet';
+  const { browserSignedIn, connected, signedIn, user, problem } = auth.auth;
+  if (!browserSignedIn) return problem ? `Not signed in (${problem})` : 'Not signed in in this browser';
+  if (!connected) return 'Disconnected';
+  return signedIn
+    ? `Signed in as ${user?.name ?? 'your account'}`
+    : problem
+      ? `Couldn’t read your account (${problem})`
+      : 'Couldn’t read your account';
 }
 
 export function DiscordIntegration() {

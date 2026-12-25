@@ -7,6 +7,12 @@ export interface MediaTagMetadata {
   album?: string | null;
   albumArtist?: string | null;
   trackNumber?: number | null;
+  genre?: string | null;
+  year?: string | null;
+  bpm?: number | null;
+  label?: string | null;
+  comment?: string | null;
+  sourceUrl?: string | null;
   lyrics?: string | null;
   cover?: Uint8Array | null;
   coverIsPng?: boolean;
@@ -157,6 +163,8 @@ function buildVorbisComment(meta: MediaTagMetadata): Uint8Array | null {
   if (meta.album?.trim()) fields.push(`ALBUM=${meta.album.trim()}`);
   if (meta.albumArtist?.trim()) fields.push(`ALBUMARTIST=${meta.albumArtist.trim()}`);
   if (meta.trackNumber && meta.trackNumber > 0) fields.push(`TRACKNUMBER=${meta.trackNumber}`);
+  if (meta.genre?.trim()) fields.push(`GENRE=${meta.genre.trim()}`);
+  if (meta.year?.trim()) fields.push(`DATE=${meta.year.trim()}`);
   if (meta.lyrics?.trim()) fields.push(`LYRICS=${meta.lyrics.trim()}`);
   if (!fields.length) return null;
 
@@ -414,6 +422,8 @@ export function tagMp4(bytes: Uint8Array, meta: MediaTagMetadata): Uint8Array {
   if (meta.album?.trim()) items.push(textItem('©alb', meta.album.trim()));
   if (meta.albumArtist?.trim()) items.push(textItem('aART', meta.albumArtist.trim()));
   if (meta.trackNumber && meta.trackNumber > 0) items.push(trackNumberItem(meta.trackNumber));
+  if (meta.genre?.trim()) items.push(textItem('©gen', meta.genre.trim()));
+  if (meta.year?.trim()) items.push(textItem('©day', meta.year.trim()));
   if (meta.lyrics?.trim()) items.push(textItem('©lyr', meta.lyrics.trim()));
   if (meta.cover && meta.cover.byteLength > 0) {
     items.push(coverItem(meta.cover, Boolean(meta.coverIsPng)));
@@ -453,12 +463,165 @@ export function tagMp4(bytes: Uint8Array, meta: MediaTagMetadata): Uint8Array {
   return out;
 }
 
+function utf16LeWithBom(text: string): Uint8Array {
+  const out = new Uint8Array(2 + text.length * 2);
+  out[0] = 0xff;
+  out[1] = 0xfe;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    out[2 + i * 2] = code & 0xff;
+    out[3 + i * 2] = (code >>> 8) & 0xff;
+  }
+  return out;
+}
+
+function id3SyncsafeU32(value: number): Uint8Array {
+  return new Uint8Array([
+    (value >>> 21) & 0x7f,
+    (value >>> 14) & 0x7f,
+    (value >>> 7) & 0x7f,
+    value & 0x7f,
+  ]);
+}
+
+function id3Frame(id: string, payload: Uint8Array): Uint8Array {
+  const frame = new Uint8Array(10 + payload.byteLength);
+  frame.set(asciiBytes(id), 0);
+  writeU32Be(frame, 4, payload.byteLength);
+  frame.set(payload, 10);
+  return frame;
+}
+
+function id3TextFrame(id: string, value: string): Uint8Array {
+  const encoded = utf16LeWithBom(value);
+  const payload = new Uint8Array(1 + encoded.byteLength);
+  payload[0] = 0x01; // UTF-16 with BOM (ID3v2.3)
+  payload.set(encoded, 1);
+  return id3Frame(id, payload);
+}
+
+function id3LyricsFrame(lyrics: string): Uint8Array {
+  const text = utf16LeWithBom(lyrics);
+  // [encoding=1][lang='eng'][empty descriptor UTF-16: 0xff 0xfe 0x00 0x00][text]
+  const payload = new Uint8Array(1 + 3 + 4 + text.byteLength);
+  payload[0] = 0x01;
+  payload.set(asciiBytes('eng'), 1);
+  payload[4] = 0xff;
+  payload[5] = 0xfe;
+  payload[6] = 0x00;
+  payload[7] = 0x00;
+  payload.set(text, 8);
+  return id3Frame('USLT', payload);
+}
+
+function id3CommentFrame(comment: string): Uint8Array {
+  const text = utf16LeWithBom(comment);
+  const payload = new Uint8Array(1 + 3 + 4 + text.byteLength);
+  payload[0] = 0x01;
+  payload.set(asciiBytes('eng'), 1);
+  payload[4] = 0xff;
+  payload[5] = 0xfe;
+  payload[6] = 0x00;
+  payload[7] = 0x00;
+  payload.set(text, 8);
+  return id3Frame('COMM', payload);
+}
+
+function id3UserTextFrame(description: string, value: string): Uint8Array {
+  const desc = utf16LeWithBom(description);
+  const text = utf16LeWithBom(value);
+  const payload = new Uint8Array(1 + desc.byteLength + 2 + text.byteLength);
+  payload[0] = 0x01;
+  payload.set(desc, 1);
+  payload[1 + desc.byteLength] = 0x00;
+  payload[1 + desc.byteLength + 1] = 0x00;
+  payload.set(text, 1 + desc.byteLength + 2);
+  return id3Frame('TXXX', payload);
+}
+
+function id3ApicFrame(cover: Uint8Array, isPng: boolean): Uint8Array {
+  const mime = asciiBytes(isPng ? 'image/png' : 'image/jpeg');
+  // [encoding=0][mime][0x00][pictureType=3 Front Cover][empty desc 0x00][cover]
+  const payload = new Uint8Array(1 + mime.byteLength + 1 + 1 + 1 + cover.byteLength);
+  let pos = 0;
+  payload[pos++] = 0x00; // ISO-8859-1
+  payload.set(mime, pos);
+  pos += mime.byteLength;
+  payload[pos++] = 0x00;
+  payload[pos++] = 0x03; // Front cover
+  payload[pos++] = 0x00;
+  payload.set(cover, pos);
+  return id3Frame('APIC', payload);
+}
+
+function stripExistingId3v2(bytes: Uint8Array): Uint8Array {
+  if (bytes.byteLength < 10 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) {
+    return bytes;
+  }
+  const flags = bytes[5]!;
+  const size =
+    ((bytes[6]! & 0x7f) << 21) |
+    ((bytes[7]! & 0x7f) << 14) |
+    ((bytes[8]! & 0x7f) << 7) |
+    (bytes[9]! & 0x7f);
+  const total = 10 + size + (flags & 0x10 ? 10 : 0);
+  if (total <= 10 || total > bytes.byteLength) return bytes;
+  return bytes.subarray(total);
+}
+
+function looksLikeMp3(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 4) return false;
+  if (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) return true;
+  return bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0;
+}
+
+/**
+ * Prepends an ID3v2.3 tag with UTF-16LE text frames, unsynchronized lyrics,
+ * and front cover artwork to an MP3 buffer while preserving audio frames.
+ */
+export function tagMp3(bytes: Uint8Array, meta: MediaTagMetadata): Uint8Array {
+  if (!looksLikeMp3(bytes)) return bytes;
+  const frames: Uint8Array[] = [];
+  if (meta.title.trim()) frames.push(id3TextFrame('TIT2', meta.title.trim()));
+  if (meta.artist.trim()) frames.push(id3TextFrame('TPE1', meta.artist.trim()));
+  if (meta.album?.trim()) frames.push(id3TextFrame('TALB', meta.album.trim()));
+  if (meta.albumArtist?.trim()) frames.push(id3TextFrame('TPE2', meta.albumArtist.trim()));
+  if (meta.trackNumber && meta.trackNumber > 0) frames.push(id3TextFrame('TRCK', String(meta.trackNumber)));
+  if (meta.genre?.trim()) frames.push(id3TextFrame('TCON', meta.genre.trim()));
+  if (meta.year?.trim()) frames.push(id3TextFrame('TYER', meta.year.trim().slice(0, 4)));
+  if (meta.bpm && meta.bpm > 0) frames.push(id3TextFrame('TBPM', String(Math.round(meta.bpm))));
+  if (meta.label?.trim()) frames.push(id3TextFrame('TPUB', meta.label.trim()));
+  if (meta.comment?.trim()) frames.push(id3CommentFrame(meta.comment.trim()));
+  if (meta.sourceUrl?.trim()) frames.push(id3UserTextFrame('SOURCE_URL', meta.sourceUrl.trim()));
+  if (meta.lyrics?.trim()) frames.push(id3LyricsFrame(meta.lyrics.trim()));
+  if (meta.cover && meta.cover.byteLength > 0) {
+    frames.push(id3ApicFrame(meta.cover, Boolean(meta.coverIsPng)));
+  }
+  if (!frames.length) return bytes;
+
+  const audio = stripExistingId3v2(bytes);
+  const body = concatBytes(frames);
+  const header = new Uint8Array(10);
+  header.set(asciiBytes('ID3'), 0);
+  header[3] = 0x03; // ID3v2.3
+  header[4] = 0x00;
+  header[5] = 0x00;
+  header.set(id3SyncsafeU32(body.byteLength), 6);
+
+  const out = new Uint8Array(header.byteLength + body.byteLength + audio.byteLength);
+  out.set(header, 0);
+  out.set(body, header.byteLength);
+  out.set(audio, header.byteLength + body.byteLength);
+  return out;
+}
+
 /** Embeds title, artist, album, lyrics, and cover art into supported downloaded audio files. */
 export function tagAudioFile(bytes: Uint8Array, ext: string, meta: MediaTagMetadata): Uint8Array {
   try {
     const normalized = ext.toLowerCase().replace(/^\./, '');
     if (normalized === 'flac') return tagFlac(bytes, meta);
     if (normalized === 'm4a' || normalized === 'mp4') return tagMp4(bytes, meta);
+    if (normalized === 'mp3') return tagMp3(bytes, meta);
     return bytes;
   } catch {
     return bytes;

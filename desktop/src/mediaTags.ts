@@ -236,6 +236,122 @@ async function readMp4(
   return { tags, cover };
 }
 
+// ── MP3 (ID3v2) ───────────────────────────────────────────────────────────────
+
+function readSyncsafeU32(buf: Buffer, at: number): number {
+  return (
+    ((buf[at]! & 0x7f) << 21) |
+    ((buf[at + 1]! & 0x7f) << 14) |
+    ((buf[at + 2]! & 0x7f) << 7) |
+    (buf[at + 3]! & 0x7f)
+  );
+}
+
+function decodeId3Text(encoding: number, payload: Buffer): string {
+  if (!payload.byteLength) return '';
+  let text = '';
+  if (encoding === 0) {
+    text = payload.toString('latin1');
+  } else if (encoding === 1) {
+    if (payload.byteLength >= 2 && payload[0] === 0xfe && payload[1] === 0xff) {
+      const swapped = Buffer.from(payload.subarray(2));
+      for (let i = 0; i + 1 < swapped.byteLength; i += 2) {
+        const tmp = swapped[i]!;
+        swapped[i] = swapped[i + 1]!;
+        swapped[i + 1] = tmp;
+      }
+      text = swapped.toString('utf16le');
+    } else if (payload.byteLength >= 2 && payload[0] === 0xff && payload[1] === 0xfe) {
+      text = payload.subarray(2).toString('utf16le');
+    } else {
+      text = payload.toString('utf16le');
+    }
+  } else if (encoding === 2) {
+    const swapped = Buffer.from(payload);
+    for (let i = 0; i + 1 < swapped.byteLength; i += 2) {
+      const tmp = swapped[i]!;
+      swapped[i] = swapped[i + 1]!;
+      swapped[i + 1] = tmp;
+    }
+    text = swapped.toString('utf16le');
+  } else {
+    text = payload.toString('utf8');
+  }
+  return text.replace(/\0+$/, '').trim();
+}
+
+function parseId3Apic(payload: Buffer): EmbeddedCover | null {
+  if (payload.byteLength < 4) return null;
+  const encoding = payload[0]!;
+  const mimeEnd = payload.indexOf(0, 1);
+  if (mimeEnd <= 1 || mimeEnd + 2 >= payload.byteLength) return null;
+  const mime = payload.toString('latin1', 1, mimeEnd) || 'image/jpeg';
+  let pos = mimeEnd + 2; // skip null terminator + pictureType
+  if (encoding === 1 || encoding === 2) {
+    while (pos + 1 < payload.byteLength && !(payload[pos] === 0 && payload[pos + 1] === 0)) {
+      pos += 2;
+    }
+    pos += 2;
+  } else {
+    const descEnd = payload.indexOf(0, pos);
+    if (descEnd < 0) return null;
+    pos = descEnd + 1;
+  }
+  if (pos >= payload.byteLength) return null;
+  return { bytes: Buffer.from(payload.subarray(pos)), mime };
+}
+
+async function readMp3(
+  handle: FileHandle,
+  fileSize: number,
+  wantCover: boolean,
+): Promise<{ tags: MediaFileTags; cover: EmbeddedCover | null }> {
+  const tags: MediaFileTags = { ...EMPTY_TAGS };
+  let cover: EmbeddedCover | null = null;
+  const header = await readRange(handle, 0, 10);
+  if (header.byteLength < 10 || header.subarray(0, 3).toString('ascii') !== 'ID3') {
+    return { tags, cover };
+  }
+  const version = header[3]!;
+  const flags = header[5]!;
+  const tagSize = readSyncsafeU32(header, 6);
+  if (version < 3 || tagSize <= 0 || tagSize > MAX_METADATA_CHUNK || 10 + tagSize > fileSize) {
+    return { tags, cover };
+  }
+
+  const body = await readRange(handle, 10, tagSize);
+  let pos = 0;
+  if (flags & 0x40 && body.byteLength >= 4) {
+    const extSize = version === 4 ? readSyncsafeU32(body, 0) : body.readUInt32BE(0);
+    pos += version === 4 ? extSize : 4 + extSize;
+  }
+
+  while (pos + 10 <= body.byteLength) {
+    const frameId = body.toString('ascii', pos, pos + 4);
+    if (frameId === '\0\0\0\0' || !/^[A-Z0-9]{4}$/.test(frameId)) break;
+    const frameSize = version === 4 ? readSyncsafeU32(body, pos + 4) : body.readUInt32BE(pos + 4);
+    pos += 10;
+    if (frameSize <= 0 || pos + frameSize > body.byteLength) break;
+    const frameData = body.subarray(pos, pos + frameSize);
+    pos += frameSize;
+
+    if (frameId === 'TIT2' || frameId === 'TPE1' || frameId === 'TALB') {
+      const value = decodeId3Text(frameData[0]!, frameData.subarray(1));
+      if (!value) continue;
+      if (frameId === 'TIT2' && !tags.title) tags.title = value;
+      else if (frameId === 'TPE1' && !tags.artist) tags.artist = value;
+      else if (frameId === 'TALB' && !tags.album) tags.album = value;
+    } else if (frameId === 'APIC') {
+      tags.hasCover = true;
+      if (wantCover && !cover) {
+        cover = parseId3Apic(frameData);
+      }
+    }
+  }
+
+  return { tags, cover };
+}
+
 async function inspectFile(
   filePath: string,
   wantCover: boolean,
@@ -251,6 +367,9 @@ async function inspectFile(
     }
     if (head.subarray(4, 8).toString('ascii') === 'ftyp') {
       return await readMp4(handle, stats.size, wantCover);
+    }
+    if (head.subarray(0, 3).toString('ascii') === 'ID3') {
+      return await readMp3(handle, stats.size, wantCover);
     }
     return { tags: { ...EMPTY_TAGS }, cover: null };
   } catch {

@@ -1,0 +1,108 @@
+import { useAddons } from '@/addons/store';
+import { PageHeader } from '@/components/PageHeader';
+import { CatalogSwitcher } from '@/components/music/CatalogSwitcher';
+import { CategoryTiles } from '@/components/music/CategoryTiles';
+import { SquareLockup } from '@/components/music/Lockups';
+import { Shelves, TrackShelf } from '@/components/music/ShelfView';
+import { SoundCloudAccountBanner } from '@/components/music/SoundCloudAccountBanner';
+import { EmptyState, LoadError, NeedsExtension } from '@/components/music/States';
+import type { MusicItem, Shelf } from '@/data/music/types';
+import {
+  filterVisibleSoundCloudTracks,
+  soundCloudPlaylistToMusicItem,
+  soundCloudTrackToTrack,
+} from '@/data/soundcloud/api';
+import { soundCloudCategoryGroups } from '@/data/soundcloud/catalog';
+import {
+  useSoundCloudCharts,
+  useSoundCloudPlaylists,
+  useSoundCloudSelections,
+  useSoundCloudStreamFeed,
+} from '@/data/soundcloud/queries';
+import { useExtension } from '@/extension/useExtension';
+import { useSoundCloudAuth } from '@/extension/useSoundCloudAuth';
+import { PlainSkeleton } from '@/skeletons/PageSkeletons';
+import { ShelfSkeleton } from '@/skeletons/ShelfSkeleton';
+import { seeAllGrid } from './pageStyles';
+
+export default function SoundCloudPage() {
+  const extension = useExtension();
+  const hidePreviews = useAddons((s) => s.hideSoundCloudPreviews);
+  const auth = useSoundCloudAuth();
+  const playlists = useSoundCloudPlaylists();
+  const stream = useSoundCloudStreamFeed();
+  const topCharts = useSoundCloudCharts('top', 'soundcloud:genres:all-music', 24);
+  const selections = useSoundCloudSelections();
+
+  if (extension.state === 'missing') return <NeedsExtension what="SoundCloud" />;
+  if (auth.state === 'checking') return <PlainSkeleton />;
+  if (auth.state === 'unavailable') {
+    return (
+      <>
+        <PageHeader title="SoundCloud" />
+        <EmptyState title="Update the extension" detail="This version of the BitChord extension doesn’t include SoundCloud yet." />
+      </>
+    );
+  }
+
+  const playlistItems: MusicItem[] = (playlists.data ?? []).map(soundCloudPlaylistToMusicItem);
+  const streamTracks = filterVisibleSoundCloudTracks(stream.data?.tracks ?? [], hidePreviews)
+    .slice(0, 20)
+    .map((t, i) => soundCloudTrackToTrack(t, i + 1));
+  const chartTracks = filterVisibleSoundCloudTracks(topCharts.data?.tracks ?? [], hidePreviews)
+    .map((t, i) => soundCloudTrackToTrack(t, i + 1));
+  const selectionShelves: Shelf[] = (selections.data ?? [])
+    .filter((s) => s.playlists.length > 0)
+    .map((s) => ({
+      title: s.title,
+      strapline: s.description,
+      layout: 'square' as const,
+      items: s.playlists.map(soundCloudPlaylistToMusicItem),
+      seeAll: null,
+    }));
+
+  return (
+    <>
+      <PageHeader title="SoundCloud" right={<CatalogSwitcher className="sm:hidden" />} />
+      <div className="mt-4">
+        <SoundCloudAccountBanner />
+      </div>
+      {auth.auth.signedIn && streamTracks.length > 0 && (
+        <TrackShelf
+          title="Stream · Following"
+          to="/soundcloud/stream"
+          tracks={streamTracks}
+          source={{ title: 'SoundCloud Stream', type: 'home' }}
+        />
+      )}
+      {auth.auth.signedIn && playlistItems.length > 0 && (
+        <section className="mb-8" aria-label="Your Playlists">
+          <h2 className="mx-(--body-gutter) mb-3 type-title-2-emphasized">Your Playlists</h2>
+          <ul className={seeAllGrid}>
+            {playlistItems.map((item) => (
+              <li key={item.id}>
+                <SquareLockup item={item} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {chartTracks.length > 0 && (
+        <TrackShelf
+          title="Top 50 · All Music"
+          to="/soundcloud/genre/chart_top_all"
+          tracks={chartTracks}
+          source={{ title: 'Top 50 · All Music', type: 'playlist', id: 'sc:genre:chart_top_all' }}
+        />
+      )}
+      {selections.isError && !selections.data ? (
+        <LoadError error={selections.error} onRetry={() => void selections.refetch()} />
+      ) : !selections.data ? (
+        <ShelfSkeleton kind="square" />
+      ) : (
+        <Shelves shelves={selectionShelves} />
+      )}
+      <CategoryTiles groups={soundCloudCategoryGroups()} />
+    </>
+  );
+}

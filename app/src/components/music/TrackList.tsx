@@ -1,11 +1,20 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useEffect, useRef, useState } from 'react';
+import { Heart, Repeat2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { PauseIcon, PlayIcon } from '@/components/icons/Transport';
 import type { ArtistRef, Track } from '@/data/music/types';
+import { isSoundCloudKey, soundCloudTrackIdOf } from '@/data/soundcloud/api';
+import {
+  useSetSoundCloudTrackLike,
+  useSetSoundCloudTrackRepost,
+  useSoundCloudLibraryState,
+} from '@/data/soundcloud/queries';
+import { useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
 import { usePlayer } from '@/state/player';
+import { toast } from '@/state/toast';
 import { Artwork } from './Artwork';
-import { ExplicitBadge } from './ExplicitBadge';
+import { ExplicitBadge, PreviewBadge } from './ExplicitBadge';
 import { albumHref, artistHref, formatDuration } from './links';
 import { playList, playTrack, prepareTrack, type ListContext } from './play';
 import { isTrackRowCurrent } from './nowPlayingMatch';
@@ -96,9 +105,27 @@ interface RowProps {
   fallbackArtists?: ArtistRef[];
   source?: ListContext['source'];
   onPlayRow: () => void;
+  scSignedIn?: boolean;
+  scLiked?: boolean;
+  scReposted?: boolean;
+  onToggleScLike?: (trackId: string, liked: boolean) => void;
+  onToggleScRepost?: (trackId: string, reposted: boolean) => void;
 }
 
-function Row({ track, variant, position, fallbackArtwork, fallbackArtists, source, onPlayRow }: RowProps) {
+function Row({
+  track,
+  variant,
+  position,
+  fallbackArtwork,
+  fallbackArtists,
+  source,
+  onPlayRow,
+  scSignedIn,
+  scLiked,
+  scReposted,
+  onToggleScLike,
+  onToggleScRepost,
+}: RowProps) {
   const current = usePlayer((s) =>
     isTrackRowCurrent(s.nowPlaying, s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null, track, {
       source,
@@ -110,6 +137,7 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
   const unavailable = track.unavailable;
   // Only the playlist row draws the thumbnail; the album row's first cell is a number.
   const video = variant === 'playlist' && track.video === true;
+  const scId = !unavailable && isSoundCloudKey(track.videoId) ? soundCloudTrackIdOf(track.videoId) : null;
   const onPlay = () => (unavailable ? undefined : current ? togglePlay() : onPlayRow());
 
   return (
@@ -165,6 +193,7 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
           <div className="flex min-w-0 items-center">
             <span className="truncate type-body text-primary">{track.title}</span>
             {track.explicit && <ExplicitBadge />}
+            {track.preview && <PreviewBadge />}
           </div>
           {variant === 'album' && track.artists.length > 0 && (
             <div className="truncate type-callout">
@@ -194,7 +223,48 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
           </div>
         </>
       )}
-      <div className={`${cell} ${time[variant]} ${dimmed}`}>
+      <div className={`${cell} ${time[variant]} ${dimmed} gap-1`}>
+        {scSignedIn && scId && (
+          <div
+            className="flex items-center gap-0.5 me-1"
+            onDoubleClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              aria-label={scLiked ? `Unlike ${track.title}` : `Like ${track.title}`}
+              aria-pressed={scLiked}
+              title={scLiked ? 'Liked on SoundCloud' : 'Like on SoundCloud'}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleScLike?.(scId, !scLiked);
+              }}
+              className={`grid size-6 place-items-center rounded-full transition-opacity hover:bg-quinary ${
+                scLiked
+                  ? 'opacity-100 text-[#ff5500]'
+                  : 'opacity-0 text-secondary hover:text-primary group-hover/row:opacity-100 group-focus-within/row:opacity-100'
+              }`}
+            >
+              <Heart size={13} strokeWidth={2.2} className={scLiked ? 'fill-current' : undefined} />
+            </button>
+            <button
+              type="button"
+              aria-label={scReposted ? `Unrepost ${track.title}` : `Repost ${track.title}`}
+              aria-pressed={scReposted}
+              title={scReposted ? 'Reposted on SoundCloud' : 'Repost on SoundCloud'}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleScRepost?.(scId, !scReposted);
+              }}
+              className={`grid size-6 place-items-center rounded-full transition-opacity hover:bg-quinary ${
+                scReposted
+                  ? 'opacity-100 text-[#ff5500]'
+                  : 'opacity-0 text-secondary hover:text-primary group-hover/row:opacity-100 group-focus-within/row:opacity-100'
+              }`}
+            >
+              <Repeat2 size={14} strokeWidth={2.2} />
+            </button>
+          </div>
+        )}
         {/* The ⋯ button (TrackMenu) takes the time's place on hover, as Apple's rows do. */}
         <span className={unavailable ? undefined : 'group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-open]]/row:invisible'}>
           {unavailable === 'missing' ? 'Not found' : formatDuration(track.durationSec)}
@@ -228,6 +298,19 @@ function Header() {
  * are virtualized against the page's scroll container (prompt §3).
  */
 export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, onNearEnd, source, onPlayTrack }: TrackListProps) {
+  const scSignedIn = useSoundCloudSignedIn();
+  const scLibrary = useSoundCloudLibraryState();
+  const setScLike = useSetSoundCloudTrackLike();
+  const setScRepost = useSetSoundCloudTrackRepost();
+  const scLikedSet = useMemo(() => new Set(scLibrary.data?.likedTrackIds ?? []), [scLibrary.data?.likedTrackIds]);
+  const scRepostedSet = useMemo(() => new Set(scLibrary.data?.repostedTrackIds ?? []), [scLibrary.data?.repostedTrackIds]);
+  const handleToggleScLike = (trackId: string, liked: boolean) => {
+    setScLike.mutate({ trackId, liked }, { onError: () => toast('Couldn’t update SoundCloud likes') });
+  };
+  const handleToggleScRepost = (trackId: string, reposted: boolean) => {
+    setScRepost.mutate({ trackId, reposted }, { onError: () => toast('Couldn’t update SoundCloud reposts') });
+  };
+
   const playRow = (i: number) => {
     const track = tracks[i]!;
     if (onPlayTrack) return onPlayTrack(track, i);
@@ -264,42 +347,59 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
       <div ref={container}>
         {virtual ? (
           <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
-            {items.map((item) => (
-              <div
-                key={item.key}
-                style={{
-                  position: 'absolute',
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  transform: `translate3d(0, ${item.start - virtualizer.options.scrollMargin}px, 0)`,
-                }}
-              >
-                <Row
-                  track={tracks[item.index]!}
-                  variant={variant}
-                  position={item.index + 1}
-                  fallbackArtwork={fallbackArtwork}
-                  fallbackArtists={fallbackArtists}
-                  source={source}
-                  onPlayRow={() => playRow(item.index)}
-                />
-              </div>
-            ))}
+            {items.map((item) => {
+              const t = tracks[item.index]!;
+              const scId = isSoundCloudKey(t.videoId) ? soundCloudTrackIdOf(t.videoId) : null;
+              return (
+                <div
+                  key={item.key}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    transform: `translate3d(0, ${item.start - virtualizer.options.scrollMargin}px, 0)`,
+                  }}
+                >
+                  <Row
+                    track={t}
+                    variant={variant}
+                    position={item.index + 1}
+                    fallbackArtwork={fallbackArtwork}
+                    fallbackArtists={fallbackArtists}
+                    source={source}
+                    onPlayRow={() => playRow(item.index)}
+                    scSignedIn={scSignedIn}
+                    scLiked={scId ? scLikedSet.has(scId) : false}
+                    scReposted={scId ? scRepostedSet.has(scId) : false}
+                    onToggleScLike={handleToggleScLike}
+                    onToggleScRepost={handleToggleScRepost}
+                  />
+                </div>
+              );
+            })}
           </div>
         ) : (
-          tracks.map((track, i) => (
-            <Row
-              key={`${track.videoId}-${i}`}
-              track={track}
-              variant={variant}
-              position={i + 1}
-              fallbackArtwork={fallbackArtwork}
-              fallbackArtists={fallbackArtists}
-              source={source}
-              onPlayRow={() => playRow(i)}
-            />
-          ))
+          tracks.map((track, i) => {
+            const scId = isSoundCloudKey(track.videoId) ? soundCloudTrackIdOf(track.videoId) : null;
+            return (
+              <Row
+                key={`${track.videoId}-${i}`}
+                track={track}
+                variant={variant}
+                position={i + 1}
+                fallbackArtwork={fallbackArtwork}
+                fallbackArtists={fallbackArtists}
+                source={source}
+                onPlayRow={() => playRow(i)}
+                scSignedIn={scSignedIn}
+                scLiked={scId ? scLikedSet.has(scId) : false}
+                scReposted={scId ? scRepostedSet.has(scId) : false}
+                onToggleScLike={handleToggleScLike}
+                onToggleScRepost={handleToggleScRepost}
+              />
+            );
+          })
         )}
       </div>
     </div>

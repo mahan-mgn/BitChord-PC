@@ -21,3 +21,15 @@ export function ExplicitBadge({ size = 12 }: { size?: number }) {
     </svg>
   );
 }
+
+/** Compact pill marking a 30-second snipped SoundCloud preview track. */
+export function PreviewBadge() {
+  return (
+    <span
+      className="ms-1.5 inline-flex shrink-0 items-center rounded-[4px] bg-[#ff5500]/15 px-1.5 py-[1px] type-[600_10px/13px] tracking-wide text-[#ff5500] uppercase"
+      title="30-second SoundCloud Go+ preview"
+    >
+      Preview 30s
+    </span>
+  );
+}

@@ -1,14 +1,27 @@
 import { useQuery } from '@tanstack/react-query';
-import { Copy, Loader2 } from 'lucide-react';
+import { ChevronRight, Copy, Loader2, Play } from 'lucide-react';
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
+import { Link, useInRouterContext } from 'react-router';
 import { create } from 'zustand';
+import { useAddons } from '@/addons/store';
 import { formatDuration } from '@/components/music/links';
+import { playList } from '@/components/music/play';
 import { compactCount, fetchSongInfo, type SongInfoData } from '@/data/music/songInfo';
 import type { Track } from '@/data/music/types';
+import {
+  filterVisibleSoundCloudTracks,
+  getSoundCloudTrackMeta,
+  isSoundCloudKey,
+  soundCloudTrackIdOf,
+  soundCloudTrackToTrack,
+} from '@/data/soundcloud/api';
+import { useSoundCloudRelated } from '@/data/soundcloud/queries';
 import { usePlayer } from '@/state/player';
 import { copyText } from '@/state/toast';
+import { useUi } from '@/state/ui';
 import { describeStream } from './NerdStats';
+import { SoundCloudCommentsPanel } from './SoundCloudCommentsPanel';
 
 /** The phone's Song Info sheet: header, release/stats/credits metadata, and stream details while playing. */
 interface SongInfoState {
@@ -23,11 +36,67 @@ export function openSongInfo(track: Track): void {
 
 const close = () => useSongInfo.setState({ track: null });
 
+function SongInfoRelatedSection({ trackId, seedTitle }: { trackId: string; seedTitle: string }) {
+  const inRouter = useInRouterContext();
+  const hidePreviews = useAddons((s) => s.hideSoundCloudPreviews);
+  const related = useSoundCloudRelated(trackId);
+  const items = filterVisibleSoundCloudTracks(related.data ?? [], hidePreviews);
+  if (related.isPending || items.length === 0) return null;
+
+  const tracks = items.map((t, i) => soundCloudTrackToTrack(t, i + 1));
+
+  return (
+    <div className="mt-2 border-t border-white/10 pt-3">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="text-[12px] font-semibold tracking-[0.02em] text-white/65">
+          Related Tracks
+        </span>
+        {inRouter && (
+          <Link
+            to={`/soundcloud/related/${encodeURIComponent(trackId)}`}
+            onClick={() => {
+              close();
+              useUi.getState().setFullScreen(false);
+            }}
+            className="inline-flex items-center gap-0.5 text-[12px] font-medium text-[#ff7a33] hover:underline"
+          >
+            <span>See all</span>
+            <ChevronRight size={13} />
+          </Link>
+        )}
+      </div>
+      <div className="flex flex-col gap-1">
+        {tracks.slice(0, 4).map((t, idx) => (
+          <button
+            key={t.videoId}
+            type="button"
+            onClick={() =>
+              playList(tracks, idx, {
+                source: { title: `Related to ${seedTitle}`, type: 'playlist', id: `sc:related:${trackId}` },
+              })
+            }
+            className="flex items-center gap-2.5 rounded-[10px] px-2 py-1.5 text-left transition-colors hover:bg-white/10"
+          >
+            <Play size={12} className="shrink-0 text-white/70" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[12.5px] font-medium text-white/95">{t.title}</div>
+              <div className="truncate text-[11px] text-white/55">
+                {t.artists.map((a) => a.name).join(', ')}
+              </div>
+            </div>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 const YT_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 
 function SongInfoCard({ track }: { track: Track }) {
   const nowPlaying = usePlayer((s) => s.nowPlaying);
-  const canFetchRemote = YT_VIDEO_ID.test(track.videoId);
+  const isSoundCloud = isSoundCloudKey(track.videoId);
+  const canFetchRemote = YT_VIDEO_ID.test(track.videoId) || isSoundCloud;
 
   const query = useQuery<SongInfoData>({
     queryKey: ['music', 'song-info', track.videoId],
@@ -71,20 +140,22 @@ function SongInfoCard({ track }: { track: Track }) {
   const loading = canFetchRemote && query.isPending;
 
   const standardRows: [string, string | null][] = [
-    ['Album', info?.album ?? track.album?.name ?? null],
+    [isSoundCloud ? 'Genre / Label' : 'Album', info?.album ?? track.album?.name ?? null],
     ['Release date', info?.releaseDate ?? info?.releaseYear ?? null],
-    ['Views', info?.views ? compactCount(info.views) : null],
+    [isSoundCloud ? 'Plays' : 'Views', info?.views ? compactCount(info.views) : null],
     ['Likes', info?.likes ?? null],
     ['Comments', info?.comments ?? null],
   ];
 
+  const scMeta = isSoundCloud ? getSoundCloudTrackMeta(track.videoId) : null;
   const extraRows: [string, string | null, boolean?][] = [
     [
       'Duration',
       track.durationSec || playing?.durationSec ? formatDuration(track.durationSec ?? playing!.durationSec) : null,
     ],
     ['Explicit', track.explicit ? 'Yes' : null],
-    ['Plays', track.plays],
+    ['Plays', isSoundCloud ? null : track.plays],
+    ['SoundCloud URL', scMeta?.permalinkUrl ?? null, true],
     [isAddonSource ? 'Source ID' : 'Video ID', track.videoId, true],
     ['Playing ID', playing && playing.videoId !== track.videoId ? playing.videoId : null, true],
     ['Stream', playing ? describeStream(playing) : null],
@@ -158,6 +229,19 @@ function SongInfoCard({ track }: { track: Track }) {
 
         {info?.failed && (
           <p className="pt-1 pb-2 text-[12px] leading-[16px] text-red">Couldn’t load full song info.</p>
+        )}
+        {isSoundCloud && soundCloudTrackIdOf(track.videoId) && (
+          <div className="pb-2">
+            <SoundCloudCommentsPanel
+              trackId={soundCloudTrackIdOf(track.videoId)!}
+              compact
+              canSeek={Boolean(playing)}
+            />
+            <SongInfoRelatedSection
+              trackId={soundCloudTrackIdOf(track.videoId)!}
+              seedTitle={track.title}
+            />
+          </div>
         )}
       </dl>
 

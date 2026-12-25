@@ -1,4 +1,4 @@
-import { SiDiscord, SiLastdotfm, SiSpotify, SiYoutubemusic } from 'react-icons/si';
+import { SiDiscord, SiLastdotfm, SiSoundcloud, SiSpotify, SiYoutubemusic } from 'react-icons/si';
 import { MdOutlineExtension } from 'react-icons/md';
 import { History, Sparkles } from 'lucide-react';
 import { config } from '@/config';
@@ -12,7 +12,7 @@ import { scrobblingAvailable, useScrobblingSummary } from '@/playback/scrobbling
 import { useYoutubePremium } from '@/playback/youtube/premium';
 import { useSignedIn } from '@/data/music/queries';
 import { Glyph, LinkRow } from './SettingsPage';
-import { CanvasToggle, DiscordIntegration, SpotifyIntegration, Toggle } from './IntegrationSettings';
+import { CanvasToggle, DiscordIntegration, SoundCloudIntegration, SpotifyIntegration, Toggle } from './IntegrationSettings';
 import { settingsUi } from './settingsStyles';
 
 function youtubeText(auth: ReturnType<typeof useYtAuth>): string {
@@ -60,6 +60,11 @@ export default function AccountSettingsPage() {
             <span className={settingsUi.integrationName}>Spotify</span>
             {present ? <SpotifyIntegration /> : <span className={settingsUi.value}>Needs the extension</span>}
           </div>
+          <div className={settingsUi.integration}>
+            <Glyph Icon={SiSoundcloud} color="#ff5500" />
+            <span className={settingsUi.integrationName}>SoundCloud</span>
+            {present ? <SoundCloudIntegration /> : <span className={settingsUi.value}>Needs the extension</span>}
+          </div>
           {present && discord.state === 'ready' && discord.discord.available && (
             <LinkRow to="/settings/discord" icon={<Glyph Icon={SiDiscord} color="#5865f2" />} title="Discord" value={discordText} />
           )}
@@ -82,11 +87,11 @@ export default function AccountSettingsPage() {
         </section>
         <section className={`${settingsUi.group} mt-3 empty:hidden`}>
           <Toggle
-            label="Share Listening Activity to YouTube"
+            label="Share Listening Activity"
             detail={
               present && !extension.extension.info.capabilities.includes('yt.stats')
                 ? 'Update the BitChord extension to share: this version can’t send plays to YouTube.'
-                : 'Songs you play here go to your YouTube Music history and shape its recommendations.'
+                : 'Songs you play here go to your YouTube Music and SoundCloud history and shape recommendations.'
             }
             icon={<History size={18} />}
             checked={shareHistory}

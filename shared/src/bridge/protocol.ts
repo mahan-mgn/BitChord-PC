@@ -16,7 +16,7 @@ export const BRIDGE_CHANNEL = 'bitchord-bridge';
 export const EVENTS_PORT = 'bitchord-events';
 
 /** What the installed extension can do; `ping` reports it. */
-export type Capability = 'yt' | 'yt.auth' | 'yt.stats' | 'addon' | 'lyrics' | 'spotify' | 'discord';
+export type Capability = 'yt' | 'yt.auth' | 'yt.stats' | 'addon' | 'lyrics' | 'spotify' | 'soundcloud' | 'discord';
 
 export type BrowserFamily = 'chromium' | 'firefox';
 
@@ -118,6 +118,171 @@ export interface SpotifyPage<T> {
   raw: number;
 }
 
+/** The browser's soundcloud.com session, when signed in via the `oauth_token` cookie. Names only, never tokens. */
+export interface SoundCloudAuthState {
+  browserSignedIn: boolean;
+  connected: boolean;
+  signedIn: boolean;
+  user: { id: string; name: string; handle: string; avatarUrl: string | null } | null;
+  problem: string | null;
+}
+
+export interface SoundCloudUser {
+  id: string;
+  name: string;
+  handle: string;
+  avatarUrl: string | null;
+  followersCount: number | null;
+  followingsCount?: number | null;
+  trackCount: number | null;
+  likesCount?: number | null;
+  description: string | null;
+  permalinkUrl: string | null;
+}
+
+export interface SoundCloudUsersPage {
+  users: SoundCloudUser[];
+  nextHref: string | null;
+}
+
+export interface SoundCloudTrack {
+  id: string;
+  title: string;
+  artist: string;
+  artistId: string | null;
+  artistAvatarUrl: string | null;
+  artworkUrl: string | null;
+  durationSec: number | null;
+  permalinkUrl: string | null;
+  genre: string | null;
+  playbackCount: number | null;
+  snipped: boolean;
+  tagList?: string | null;
+  license?: string | null;
+  releaseDate?: string | null;
+  displayDate?: string | null;
+  createdAt?: string | null;
+  lastModified?: string | null;
+  likesCount?: number | null;
+  repostsCount?: number | null;
+  commentCount?: number | null;
+  description?: string | null;
+  labelName?: string | null;
+  bpm?: number | null;
+  keySignature?: string | null;
+  purchaseUrl?: string | null;
+  purchaseTitle?: string | null;
+  sharing?: 'public' | 'private' | null;
+  downloadable?: boolean;
+  commentable?: boolean | null;
+  uploaderName?: string | null;
+  artistHandle?: string | null;
+  artistVerified?: boolean;
+  artistFollowersCount?: number | null;
+  artistCity?: string | null;
+  artistCountryCode?: string | null;
+  publisherMetadata?: SoundCloudPublisherMetadata | null;
+  waveformUrl?: string | null;
+}
+
+export interface SoundCloudPublisherMetadata {
+  artist?: string | null;
+  albumTitle?: string | null;
+  releaseTitle?: string | null;
+  writerComposer?: string | null;
+  isrc?: string | null;
+  pLine?: string | null;
+  cLine?: string | null;
+  upcOrEan?: string | null;
+  publisher?: string | null;
+  explicit?: boolean;
+}
+
+export interface SoundCloudComment {
+  id: string;
+  body: string;
+  author: string;
+  authorId: string | null;
+  authorAvatarUrl: string | null;
+  timestampMs: number | null;
+  createdAt: string | null;
+}
+
+export interface SoundCloudCommentsResult {
+  comments: SoundCloudComment[];
+  nextHref: string | null;
+}
+
+export interface SoundCloudPlaylist {
+  id: string;
+  title: string;
+  owner: string | null;
+  ownerId: string | null;
+  artworkUrl: string | null;
+  trackCount: number;
+  permalinkUrl: string | null;
+  isAlbum: boolean;
+  tracks?: SoundCloudTrack[];
+  description?: string | null;
+  sharing?: 'public' | 'private' | null;
+  likesCount?: number | null;
+  repostsCount?: number | null;
+  releaseDate?: string | null;
+  setType?: string | null;
+  nextHref?: string | null;
+}
+
+export interface SoundCloudLibraryState {
+  likedTrackIds: string[];
+  repostedTrackIds: string[];
+  likedPlaylistIds: string[];
+  repostedPlaylistIds: string[];
+  followingIds: string[];
+  ownedPlaylistIds: string[];
+}
+
+export type SoundCloudSearchKind = 'all' | 'tracks' | 'albums' | 'playlists' | 'users';
+
+export interface SoundCloudSearchResults {
+  tracks: SoundCloudTrack[];
+  albums?: SoundCloudPlaylist[];
+  playlists: SoundCloudPlaylist[];
+  users: SoundCloudUser[];
+}
+
+export interface SoundCloudSelection {
+  id: string;
+  title: string;
+  description: string | null;
+  playlists: SoundCloudPlaylist[];
+}
+
+export interface SoundCloudChartsResult {
+  tracks: SoundCloudTrack[];
+  nextOffset: number | null;
+}
+
+export interface SoundCloudStreamFeedResult {
+  tracks: SoundCloudTrack[];
+  playlists: SoundCloudPlaylist[];
+  nextHref?: string | null;
+}
+
+export type SoundCloudStreamFormat = 'auto' | 'mp3' | 'opus';
+
+export interface SoundCloudStream {
+  url: string;
+  transport: 'hls' | null;
+  codec: 'aac' | 'mp3' | 'opus' | null;
+  kbps: number | null;
+  snipped: boolean;
+}
+
+export type SoundCloudResolved =
+  | { kind: 'track'; track: SoundCloudTrack }
+  | { kind: 'playlist'; playlist: SoundCloudPlaylist }
+  | { kind: 'user'; user: SoundCloudUser };
+
 /** Discord rich presence (prompt §7.2), when the build includes it. */
 export interface DiscordState {
   /** This build can publish a presence at all (the DISCORD_PRESENCE flag). */
@@ -191,6 +356,7 @@ export interface AddonAuthState {
 export type BridgeEvent =
   | { event: 'yt.authState'; data: YtAuthState }
   | { event: 'spotify.authState'; data: SpotifyAuthState }
+  | { event: 'soundcloud.authState'; data: SoundCloudAuthState }
   | { event: 'discord.state'; data: DiscordState };
 
 /** A signed-in request is the same exchange with `auth` set; the extension adds the session. */
@@ -254,6 +420,89 @@ export interface BridgeMethods {
   'spotify.searchTracks': { params: { query: string }; result: SpotifyTrack[] };
   /** The track's looping canvas video, or null when it has none. */
   'spotify.canvas': { params: { trackId: string }; result: { url: string | null } };
+  'soundcloud.authState': { params: { refresh?: boolean }; result: SoundCloudAuthState };
+  'soundcloud.setConnected': { params: { connected: boolean }; result: SoundCloudAuthState };
+  'soundcloud.signIn': { params: Record<string, never>; result: Record<string, never> };
+  'soundcloud.libraryState': { params: { refresh?: boolean }; result: SoundCloudLibraryState };
+  'soundcloud.search': {
+    params: { query: string; kind?: SoundCloudSearchKind; limit?: number; offset?: number };
+    result: SoundCloudSearchResults;
+  };
+  'soundcloud.suggestions': { params: { query: string; limit?: number }; result: string[] };
+  'soundcloud.stream': { params: { trackId: string; format?: SoundCloudStreamFormat }; result: SoundCloudStream | null };
+  'soundcloud.resolve': { params: { url: string }; result: SoundCloudResolved | null };
+  'soundcloud.playlist': {
+    params: { playlistId: string; limit?: number; cursor?: string | null };
+    result: SoundCloudPlaylist;
+  };
+  'soundcloud.user': {
+    params: { userId: string };
+    result: {
+      user: SoundCloudUser;
+      tracks: SoundCloudTrack[];
+      topTracks?: SoundCloudTrack[];
+      playlists: SoundCloudPlaylist[];
+      likes: SoundCloudTrack[];
+      likedPlaylists: SoundCloudPlaylist[];
+      reposts: SoundCloudTrack[];
+      repostedPlaylists: SoundCloudPlaylist[];
+    };
+  };
+  'soundcloud.playlists': { params: Record<string, never>; result: SoundCloudPlaylist[] };
+  'soundcloud.selections': { params: Record<string, never>; result: SoundCloudSelection[] };
+  'soundcloud.charts': {
+    params: { kind?: 'top' | 'trending'; genre?: string; limit?: number; offset?: number };
+    result: SoundCloudChartsResult;
+  };
+  'soundcloud.streamFeed': {
+    params: { limit?: number; cursor?: string | null };
+    result: SoundCloudStreamFeedResult;
+  };
+  'soundcloud.history': { params: { limit?: number }; result: SoundCloudTrack[] };
+  'soundcloud.recordPlay': { params: { trackId: string; contextUrn?: string | null }; result: { ok: boolean } };
+  'soundcloud.reposts': {
+    params: { limit?: number; cursor?: string | null };
+    result: SoundCloudStreamFeedResult;
+  };
+  'soundcloud.following': { params: Record<string, never>; result: SoundCloudUser[] };
+  'soundcloud.followers': {
+    params: { userId: string; limit?: number; cursor?: string | null };
+    result: SoundCloudUsersPage;
+  };
+  'soundcloud.userFollowings': {
+    params: { userId: string; limit?: number; cursor?: string | null };
+    result: SoundCloudUsersPage;
+  };
+  'soundcloud.related': { params: { trackId: string; limit?: number }; result: SoundCloudTrack[] };
+  'soundcloud.relatedArtists': { params: { userId: string; limit?: number }; result: SoundCloudUser[] };
+  'soundcloud.trackDetails': { params: { trackId: string }; result: SoundCloudTrack };
+  'soundcloud.waveform': { params: { trackId: string; waveformUrl?: string | null }; result: number[] };
+  'soundcloud.comments': {
+    params: { trackId: string; limit?: number; cursor?: string | null };
+    result: SoundCloudCommentsResult;
+  };
+  'soundcloud.postComment': {
+    params: { trackId: string; body: string; timestampMs?: number | null };
+    result: SoundCloudComment;
+  };
+  'soundcloud.setTrackLike': { params: { trackId: string; liked: boolean }; result: { ok: boolean } };
+  'soundcloud.setTrackRepost': { params: { trackId: string; reposted: boolean }; result: { ok: boolean } };
+  'soundcloud.setPlaylistLike': { params: { playlistId: string; liked: boolean }; result: { ok: boolean } };
+  'soundcloud.setPlaylistRepost': { params: { playlistId: string; reposted: boolean }; result: { ok: boolean } };
+  'soundcloud.setFollow': { params: { userId: string; following: boolean }; result: { ok: boolean } };
+  'soundcloud.createPlaylist': {
+    params: { title: string; sharing?: 'public' | 'private'; trackIds?: string[] };
+    result: SoundCloudPlaylist;
+  };
+  'soundcloud.updatePlaylistTracks': {
+    params: { playlistId: string; trackIds?: string[]; addTrackIds?: string[]; removeTrackId?: string };
+    result: SoundCloudPlaylist;
+  };
+  'soundcloud.renamePlaylist': {
+    params: { playlistId: string; title: string; description?: string; sharing?: 'public' | 'private' };
+    result: SoundCloudPlaylist;
+  };
+  'soundcloud.deletePlaylist': { params: { playlistId: string }; result: { ok: boolean } };
   'discord.state': { params: Record<string, never>; result: DiscordState };
   /** Opens the extension's page that connects an account (asks for discord.com, reads the token there). */
   'discord.connect': { params: Record<string, never>; result: Record<string, never> };

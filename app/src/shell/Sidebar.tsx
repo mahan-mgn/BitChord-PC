@@ -1,7 +1,9 @@
-import { ArrowUpRight, CircleArrowDown, ListMusic, Settings } from 'lucide-react';
+import { ArrowUpRight, CircleArrowDown, Heart, ListMusic, Settings } from 'lucide-react';
 import type { CSSProperties, MouseEvent } from 'react';
 import { MdOutlineExtension } from 'react-icons/md';
+import { SiSoundcloud } from 'react-icons/si';
 import { useLocation, useNavigate } from 'react-router';
+import { useAddons } from '@/addons/store';
 import { PrefetchLink, PrefetchNavLink } from '@/components/PrefetchLink';
 import { LogoMark } from '@/components/icons/LogoMark';
 import {
@@ -18,6 +20,7 @@ import {
   type NavIconProps,
 } from '@/components/icons/NavIcons';
 import { Artwork } from '@/components/music/Artwork';
+import { CatalogSwitcher } from '@/components/music/CatalogSwitcher';
 import { hrefFor } from '@/components/music/links';
 import { isQueueSourceCurrent } from '@/components/music/nowPlayingMatch';
 import { PlayingIndicator } from '@/components/music/PlayingIndicator';
@@ -25,9 +28,12 @@ import { config } from '@/config';
 import { desktop } from '@/desktop';
 import { LIBRARY_SECTIONS, type LibrarySection } from '@/data/music/library';
 import { useLibraryPlaylists, useSignedIn } from '@/data/music/queries';
+import { useSoundCloudPlaylists } from '@/data/soundcloud/queries';
 import { useSpotifyPlaylists } from '@/data/spotify/queries';
 import { useExtensionUpdate } from '@/extension/useExtensionUpdate';
+import { useSoundCloudAvailable, useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
 import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
+import { useEffectiveCatalogSource, useSoundCloudUsable } from '@/state/catalog';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { AccountButton } from './AccountButton';
@@ -136,6 +142,76 @@ function NavList({ items, onNavigate }: { items: NavItem[]; onNavigate: () => vo
   );
 }
 
+const SC_LIBRARY_LABELS: Record<Exclude<LibrarySection, 'playlists'>, string> = {
+  recent: 'Recently Played',
+  artists: 'Following',
+  albums: 'Reposts',
+  songs: 'Liked Tracks',
+  'made-for-you': 'Stream',
+};
+
+const SC_LIBRARY: NavItem[] = [
+  ...(Object.keys(LIBRARY_ICONS) as (keyof typeof LIBRARY_ICONS)[]).map((section) => ({
+    to: `/library/${section}`,
+    label: SC_LIBRARY_LABELS[section],
+    Icon: LIBRARY_ICONS[section],
+  })),
+  { to: '/downloads', label: 'Downloads', Icon: DownloadsNavIcon },
+];
+
+/** Library and Playlists when SoundCloud is the active primary catalog. */
+function SoundCloudLibraryNav({ onNavigate }: { onNavigate: () => void }) {
+  const signedIn = useSoundCloudSignedIn();
+  const playlists = useSoundCloudPlaylists();
+  const activeSource = usePlayer((s) => (s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null));
+  const playing = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
+  return (
+    <>
+      <h2 className={sectionHeader}>Library</h2>
+      <NavList items={signedIn ? SC_LIBRARY : DOWNLOADS_ONLY} onNavigate={onNavigate} />
+      {signedIn && (
+        <>
+          <h2 className={sectionHeader}>Playlists</h2>
+          <ul className={list}>
+            <li>
+              <SectionNavLink to="/library/playlists" className={item} onNavigate={onNavigate}>
+                <AllPlaylistsIcon size={24} className={icon} />
+                <span className={navLabel}>All Playlists</span>
+              </SectionNavLink>
+            </li>
+            {playlists.data
+              ?.filter((playlist) => playlist.id !== 'likes')
+              .map((playlist) => {
+                const isCurrent = isQueueSourceCurrent(activeSource, 'playlist', `soundcloud:${playlist.id}`);
+                return (
+                  <li key={playlist.id}>
+                    <SectionNavLink
+                      to={`/soundcloud/playlist/${encodeURIComponent(playlist.id)}`}
+                      className={item}
+                      onNavigate={onNavigate}
+                    >
+                      <span className={icon}>
+                        <ListMusic size={17} strokeWidth={1.8} />
+                      </span>
+                      <span className={navLabel}>{playlist.title}</span>
+                      {isCurrent && (
+                        <PlayingIndicator
+                          playing={playing}
+                          plate={false}
+                          className="ml-auto shrink-0 [color:var(--artist-icon,var(--keyColor))]"
+                        />
+                      )}
+                    </SectionNavLink>
+                  </li>
+                );
+              })}
+          </ul>
+        </>
+      )}
+    </>
+  );
+}
+
 /** Library and Playlists (report §1), once YouTube requests are made as the user. */
 function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
   const playlists = useLibraryPlaylists();
@@ -177,6 +253,73 @@ function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
             </li>
           );
         })}
+      </ul>
+    </>
+  );
+}
+
+function SoundCloudNav({ onNavigate }: { onNavigate: () => void }) {
+  const signedIn = useSoundCloudSignedIn();
+  const playlists = useSoundCloudPlaylists();
+  const activeSource = usePlayer((s) => (s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null));
+  const playing = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
+  const likesCurrent = isQueueSourceCurrent(activeSource, 'playlist', 'soundcloud:likes');
+  return (
+    <>
+      <h2 className={sectionHeader}>SoundCloud</h2>
+      <ul className={list}>
+        <li>
+          <SectionNavLink to="/soundcloud" end className={item} onNavigate={onNavigate}>
+            <span className={icon}>
+              <SiSoundcloud size={18} />
+            </span>
+            <span className={navLabel}>Explore SoundCloud</span>
+          </SectionNavLink>
+        </li>
+        {signedIn && (
+          <li>
+            <SectionNavLink to="/soundcloud/playlist/likes" className={item} onNavigate={onNavigate}>
+              <span className={icon}>
+                <Heart size={17} strokeWidth={1.8} />
+              </span>
+              <span className={navLabel}>Liked Tracks</span>
+              {likesCurrent && (
+                <PlayingIndicator
+                  playing={playing}
+                  plate={false}
+                  className="ml-auto shrink-0 [color:var(--artist-icon,var(--keyColor))]"
+                />
+              )}
+            </SectionNavLink>
+          </li>
+        )}
+        {signedIn &&
+          playlists.data
+            ?.filter((playlist) => playlist.id !== 'likes')
+            .map((playlist) => {
+            const isCurrent = isQueueSourceCurrent(activeSource, 'playlist', `soundcloud:${playlist.id}`);
+            return (
+              <li key={playlist.id}>
+                <SectionNavLink
+                  to={`/soundcloud/playlist/${encodeURIComponent(playlist.id)}`}
+                  className={item}
+                  onNavigate={onNavigate}
+                >
+                  <span className={icon}>
+                    <ListMusic size={17} strokeWidth={1.8} />
+                  </span>
+                  <span className={navLabel}>{playlist.title}</span>
+                  {isCurrent && (
+                    <PlayingIndicator
+                      playing={playing}
+                      plate={false}
+                      className="ml-auto shrink-0 [color:var(--artist-icon,var(--keyColor))]"
+                    />
+                  )}
+                </SectionNavLink>
+              </li>
+            );
+          })}
       </ul>
     </>
   );
@@ -239,6 +382,10 @@ export function Sidebar() {
   const softwareUpdate = useSoftwareUpdate();
   const signedIn = useSignedIn();
   const spotifySignedIn = useSpotifySignedIn();
+  const soundCloudAvailable = useSoundCloudAvailable();
+  const soundCloudEnabled = useAddons((s) => s.soundCloudEnabled);
+  const soundCloudUsable = useSoundCloudUsable();
+  const catalog = useEffectiveCatalogSource();
   const close = () => setDrawerOpen(false);
   const inSettings = isSettingsPath(location.pathname);
 
@@ -273,8 +420,15 @@ export function Sidebar() {
           </PrefetchLink>
         </div>
         <div className="relative z-1 min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-1 [mask-image:linear-gradient(180deg,transparent_0%,#000_10px,#000_calc(100%-12px),transparent_100%)] [scrollbar-width:none]">
+          {soundCloudUsable && (
+            <div className="mb-2.5">
+              <CatalogSwitcher compact />
+            </div>
+          )}
           <NavList items={PRIMARY} onNavigate={close} />
-          {signedIn ? (
+          {catalog === 'soundcloud' ? (
+            <SoundCloudLibraryNav onNavigate={close} />
+          ) : signedIn ? (
             <LibraryNav onNavigate={close} />
           ) : (
             <>
@@ -283,6 +437,7 @@ export function Sidebar() {
             </>
           )}
           {spotifySignedIn && <SpotifyNav onNavigate={close} />}
+          {catalog !== 'soundcloud' && soundCloudAvailable && soundCloudEnabled && <SoundCloudNav onNavigate={close} />}
         </div>
         <div className="relative z-1 flex flex-col gap-2 px-3 pt-2.5 pb-4">
           {!config.desktop && (

@@ -48,6 +48,10 @@ export default defineConfig({
       'https://api-partner.spotify.com/*',
       'https://clienttoken.spotify.com/*',
       'https://open.spotifycdn.com/*',
+      'https://soundcloud.com/*',
+      'https://api-v2.soundcloud.com/*',
+      'https://*.sndcdn.com/*',
+      'https://*.soundcloud.cloud/*',
       ...matchPatternsFor(SITE_ORIGINS),
     ],
     // Granted at use time, on the extension's own pages: lyric providers the

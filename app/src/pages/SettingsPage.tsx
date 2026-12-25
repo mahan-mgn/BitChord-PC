@@ -41,10 +41,11 @@ function Card({ children, className = 'mb-4' }: { children: ReactNode; className
 function AddonsLinkRow() {
   const sources = useAddons((s) => s.sources);
   const loaded = useAddons((s) => s.loaded);
+  const soundCloudEnabled = useAddons((s) => s.soundCloudEnabled);
   useEffect(() => void ensureAddonsLoaded(), []);
-  const on = sources.filter((s) => s.enabled).length;
-  const value = !loaded ? null : sources.length === 0 ? 'None' : on === 1 ? '1 on' : `${on} on`;
-  return <LinkRow to="/settings/addons" icon={<Puzzle size={20} />} title="Addons" value={value} />;
+  const on = sources.filter((s) => s.enabled).length + (soundCloudEnabled ? 1 : 0);
+  const value = config.desktop && !loaded ? null : on === 0 ? 'None' : on === 1 ? '1 on' : `${on} on`;
+  return <LinkRow to="/settings/addons" icon={<Puzzle size={20} />} title="Sources & Addons" value={value} />;
 }
 
 /** Settings -> Connect to Phone, under Listen Together as on the phone. */
@@ -78,9 +79,9 @@ export default function SettingsPage() {
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
   const match = (title: string) => !q || title.toLowerCase().includes(q);
-  const accountMatch = match('Accounts') || match('Account & Integrations');
+  const accountMatch = match('Accounts') || match('Account & Integrations') || match('SoundCloud');
   const listenTogetherMatch = match('Listen Together');
-  const addonsMatch = config.desktop && (match('Addons') || match('Sources'));
+  const addonsMatch = match('Addons') || match('Sources') || match('SoundCloud');
   const desktopMatch = config.desktop && (match('Desktop') || match('Tray') || match('Menu Bar'));
   const playbackMatch =
     match('Playback') || (config.desktop && (match('Bit-Perfect') || match('Bit Perfect') || match('DAC') || match('WASAPI')));
@@ -128,7 +129,7 @@ export default function SettingsPage() {
             <h2 className={settingsUi.sectionHeaderFirst}>Accounts</h2>
             <Card>
               {accountMatch && (
-                <LinkRow to="/settings/account" icon={<User size={20} />} title="Account & Integrations" value="YouTube Music, Spotify, Discord and more" />
+                <LinkRow to="/settings/account" icon={<User size={20} />} title="Account & Integrations" value="YouTube Music, Spotify, SoundCloud, Discord" />
               )}
               {listenTogetherMatch && (
                 <LinkRow to="/settings/listen-together" icon={<Users size={20} />} title="Listen Together" value={party.code ? `In party ${party.code}` : 'Listen in sync with friends'} />

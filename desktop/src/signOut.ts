@@ -10,7 +10,7 @@ import type { BridgeRequest } from '@bitchord/shared/bridge';
  * starts from Google's, Spotify's or Discord's own login form.
  */
 
-type Service = 'youtube' | 'spotify' | 'discord';
+type Service = 'youtube' | 'spotify' | 'soundcloud' | 'discord';
 
 const SITES: Record<Service, { cookieDomain: RegExp; origins: string[] }> = {
   youtube: {
@@ -28,6 +28,15 @@ const SITES: Record<Service, { cookieDomain: RegExp; origins: string[] }> = {
     cookieDomain: /(^|\.)spotify\.com$/,
     origins: ['https://accounts.spotify.com', 'https://open.spotify.com', 'https://www.spotify.com'],
   },
+  soundcloud: {
+    cookieDomain: /(^|\.)soundcloud\.com$/,
+    origins: [
+      'https://soundcloud.com',
+      'https://www.soundcloud.com',
+      'https://m.soundcloud.com',
+      'https://secure.soundcloud.com',
+    ],
+  },
   discord: {
     // The token the presence uses is read from discord.com's localStorage.
     cookieDomain: /(^|\.)discord\.com$/,
@@ -40,6 +49,7 @@ export function signOutOf(request: BridgeRequest): Service | null {
   const params = request.params as { connected?: unknown } | undefined;
   if (request.method === 'yt.setConnected' && params?.connected === false) return 'youtube';
   if (request.method === 'spotify.setConnected' && params?.connected === false) return 'spotify';
+  if (request.method === 'soundcloud.setConnected' && params?.connected === false) return 'soundcloud';
   if (request.method === 'discord.disconnect') return 'discord';
   return null;
 }

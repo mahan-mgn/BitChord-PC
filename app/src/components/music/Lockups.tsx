@@ -3,7 +3,7 @@ import { PauseIcon, PlayIcon } from '@/components/icons/Transport';
 import type { MusicItem } from '@/data/music/types';
 import { usePlayer } from '@/state/player';
 import { Artwork } from './Artwork';
-import { ExplicitBadge } from './ExplicitBadge';
+import { ExplicitBadge, PreviewBadge } from './ExplicitBadge';
 import { artistHref, hrefFor } from './links';
 import { playTrack, toTrack } from './play';
 import { isMusicItemCurrent, isTrackRowCurrent } from './nowPlayingMatch';
@@ -151,6 +151,7 @@ export function SquareLockup({ item, width = 220, frame }: { item: MusicItem; wi
             <span>{item.title}</span>
           )}
           {item.explicit && <ExplicitBadge />}
+          {item.preview && <PreviewBadge />}
         </div>
         <div className={subtitle}>
           <Byline item={item} />
@@ -236,6 +237,7 @@ export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => 
             {item.title}
           </button>
           {item.explicit && <ExplicitBadge />}
+          {item.preview && <PreviewBadge />}
         </div>
         <div className="truncate type-callout text-secondary">
           <Byline item={item} />

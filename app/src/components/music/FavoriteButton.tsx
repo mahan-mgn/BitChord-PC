@@ -1,5 +1,8 @@
 import { StarFilledIcon, StarIcon } from '@/components/icons/Transport';
 import { useLikeStatus, useSetLiked, useSignedIn } from '@/data/music/queries';
+import { soundCloudTrackIdOf } from '@/data/soundcloud/api';
+import { useSetSoundCloudTrackLike, useSoundCloudLibraryState } from '@/data/soundcloud/queries';
+import { useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
 
 interface FavoriteButtonProps {
   videoId: string | null;
@@ -7,15 +10,48 @@ interface FavoriteButtonProps {
   size?: number;
 }
 
+function SoundCloudFavoriteButton({
+  trackId,
+  className,
+  size = 18,
+}: {
+  trackId: string;
+  className?: string;
+  size?: number;
+}) {
+  const scSignedIn = useSoundCloudSignedIn();
+  const libraryState = useSoundCloudLibraryState();
+  const setLike = useSetSoundCloudTrackLike();
+  if (!scSignedIn) return null;
+  const liked = (libraryState.data?.likedTrackIds ?? []).includes(trackId);
+  return (
+    <button
+      className={className}
+      aria-label={liked ? 'Unlike on SoundCloud' : 'Like on SoundCloud'}
+      aria-pressed={liked}
+      disabled={libraryState.isPending}
+      onClick={(event) => {
+        event.stopPropagation();
+        setLike.mutate({ trackId, liked: !liked });
+      }}
+    >
+      {liked ? <StarFilledIcon size={size} /> : <StarIcon size={size} />}
+    </button>
+  );
+}
+
 /**
- * Apple's Favorite star, backed by YouTube Music's like (a liked song joins
- * Liked Music). Only shown signed in; the state is read from the track's
- * watch page, as YouTube's own player reads it.
+ * Apple's Favorite star, backed by YouTube Music's like or SoundCloud's track like.
  */
 export function FavoriteButton({ videoId, className, size = 18 }: FavoriteButtonProps) {
+  const scTrackId = videoId ? soundCloudTrackIdOf(videoId) : null;
   const signedIn = useSignedIn();
-  const status = useLikeStatus(videoId);
+  const status = useLikeStatus(scTrackId ? null : videoId);
   const setLiked = useSetLiked();
+
+  if (scTrackId) {
+    return <SoundCloudFavoriteButton trackId={scTrackId} className={className} size={size} />;
+  }
   if (!signedIn || !videoId) return null;
   const liked = status.data === 'LIKE';
   return (

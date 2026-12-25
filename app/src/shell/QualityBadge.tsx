@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { useUpgrades } from '@/addons/upgrade';
-import { getCachedExclusiveCapabilities } from '@/desktop';
+import { getSoundCloudTrackMeta, isSoundCloudKey } from '@/data/soundcloud/api';
+import { getCachedExclusiveCapabilities, useDesktopSettings, useExclusiveCapabilities } from '@/desktop';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { qualityLabel, qualityOf } from './quality';
@@ -267,6 +268,7 @@ export function QualityBadge({
   const exclusive = usePlayer((s) => s.exclusiveState);
   const bitPerfect = !mixing && Boolean(exclusive?.active);
   const upgrading = useUpgrades((s) => !!videoId && s.upgrading.includes(videoId));
+  const scPreview = Boolean(videoId && isSoundCloudKey(videoId) && getSoundCloudTrackMeta(videoId)?.snipped);
   const quality = mixing ? null : qualityOf(stream, upgrading);
 
   const [animateBitPerfectEntry, setAnimateBitPerfectEntry] = useState(() => {
@@ -290,6 +292,24 @@ export function QualityBadge({
       setAnimateBitPerfectEntry(true);
     }
   }, [bitPerfect, videoId]);
+
+  if (scPreview && !bitPerfect && quality !== 'upgrading' && quality !== 'lossless' && quality !== 'hi-res' && quality !== 'dolby') {
+    return compact ? (
+      <span
+        className={`inline-flex shrink-0 items-center rounded-[4px] bg-[#ff5500]/20 px-1 py-[1px] type-[600_9px/11px] tracking-wide text-[#ff5500] uppercase ${className}`}
+        title="30-second SoundCloud Go+ preview"
+      >
+        30s
+      </span>
+    ) : (
+      <span
+        className={`inline-flex animate-enter motion-reduce:animate-none items-center rounded-[4px] bg-[#ff5500]/20 px-1.5 py-[1px] type-[600_11px/14px] tracking-wide text-[#ff5500] uppercase whitespace-nowrap ${className}`}
+        title="30-second SoundCloud Go+ preview"
+      >
+        30s Preview
+      </span>
+    );
+  }
 
   // Only the measured Lossless, Hi-Res Lossless and Dolby Atmos tiers get a badge (the phone's
   // LosslessOrStats); Bit-Perfect is the output mode's own state, not a stream tier. An

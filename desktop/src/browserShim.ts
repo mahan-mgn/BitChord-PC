@@ -115,6 +115,7 @@ const shim = {
     getURL: (path: string) => `${EXTENSION_ORIGIN}${path.startsWith('/') ? '' : '/'}${path}`,
     getManifest: () => ({ version: __BRIDGE_VERSION__, manifest_version: 3, name: 'BitChord' }),
     getPlatformInfo: async () => ({ os: osName(), arch: process.arch === 'arm64' ? 'arm64' : 'x86-64' }),
+    getUserAgent: () => appSession().getUserAgent(),
   },
   cookies: {
     async get({ url, name }: { url: string; name: string }) {
@@ -123,6 +124,9 @@ const shim = {
     },
     async getAll(filter: { url?: string; name?: string; domain?: string }) {
       return (await appSession().cookies.get(filter)).map(toCookie);
+    },
+    async remove({ url, name }: { url: string; name: string }) {
+      await appSession().cookies.remove(url, name);
     },
     onChanged: {
       addListener(listener: CookieListener) {

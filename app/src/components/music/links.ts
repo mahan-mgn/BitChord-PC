@@ -9,6 +9,10 @@ export function hrefFor(item: Pick<MusicItem, 'kind' | 'id'>): string | null {
       return `/playlist/${encodeURIComponent(item.id)}`;
     case 'spotify-playlist':
       return `/spotify/playlist/${encodeURIComponent(item.id)}`;
+    case 'soundcloud-playlist':
+      return `/soundcloud/playlist/${encodeURIComponent(item.id)}`;
+    case 'soundcloud-artist':
+      return `/soundcloud/artist/${encodeURIComponent(item.id)}`;
     case 'artist':
       return `/artist/${encodeURIComponent(item.id)}`;
     case 'podcast':
@@ -19,7 +23,9 @@ export function hrefFor(item: Pick<MusicItem, 'kind' | 'id'>): string | null {
 }
 
 export function artistHref(id: string | null): string | null {
-  return id ? `/artist/${encodeURIComponent(id)}` : null;
+  if (!id) return null;
+  if (id.startsWith('sc:')) return `/soundcloud/artist/${encodeURIComponent(id.slice(3))}`;
+  return `/artist/${encodeURIComponent(id)}`;
 }
 
 export function albumHref(id: string | null): string | null {
@@ -28,6 +34,9 @@ export function albumHref(id: string | null): string | null {
 
 /** See All and mood/genre pages. Playlists open as playlists. */
 export function browseHref(link: BrowseLink): string {
+  if (link.browseId.startsWith('sc:genre:')) {
+    return `/soundcloud/genre/${encodeURIComponent(link.browseId.slice('sc:genre:'.length))}`;
+  }
   if (link.browseId.startsWith('VL')) return `/playlist/${encodeURIComponent(link.browseId)}`;
   if (link.browseId.startsWith('MPREb_')) return `/album/${encodeURIComponent(link.browseId)}`;
   if (link.browseId.startsWith('UC')) return `/artist/${encodeURIComponent(link.browseId)}`;

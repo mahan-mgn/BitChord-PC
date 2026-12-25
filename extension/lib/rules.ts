@@ -66,6 +66,9 @@ export function youtubeRules(initiatorDomains: string[]): Rule[] {
     // at all, as InnerTubeX does on Android (buildHeaders sends nothing for
     // VISIONOS); a YouTube web Origin on them is refused with 403 mid-track.
     rule(7, '||googlevideo.com/*c=VISIONOS', [remove('Origin'), remove('Referer')], XHR_AND_MEDIA, 2),
+    // SoundCloud media CDNs for web-with-extension playback and downloads.
+    rule(8, '||soundcloud.cloud/', [remove('Origin'), remove('Referer')], XHR_AND_MEDIA),
+    rule(9, '||sndcdn.com/', [remove('Origin'), remove('Referer')], XHR_AND_MEDIA),
   ];
 }
 
@@ -149,5 +152,21 @@ export async function installDiscordFetchRule(): Promise<void> {
         action: { type: 'modifyHeaders', requestHeaders: impersonate('https://discord.com').slice(0, 2) },
       },
     ],
+  });
+}
+
+/** SoundCloud's web/API v2 endpoints as soundcloud.com sees them (extension/desktop requests only). */
+const SOUNDCLOUD_RULE_IDS = [500, 501];
+
+export async function installSoundCloudFetchRule(): Promise<void> {
+  const hosts = ['api-v2.soundcloud.com', 'soundcloud.com'];
+  await browser.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: SOUNDCLOUD_RULE_IDS,
+    addRules: hosts.map((host, i) => ({
+      id: SOUNDCLOUD_RULE_IDS[i]!,
+      priority: 1,
+      condition: { urlFilter: `||${host}/`, tabIds: [-1], resourceTypes: ['xmlhttprequest'] },
+      action: { type: 'modifyHeaders', requestHeaders: impersonate('https://soundcloud.com').slice(0, 2) },
+    })),
   });
 }

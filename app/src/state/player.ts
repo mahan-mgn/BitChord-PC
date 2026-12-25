@@ -1,10 +1,11 @@
 import type { DetectedExtension } from '@bitchord/shared/bridge';
 import { create } from 'zustand';
 import type { Track } from '@/data/music/types';
+import { isSoundCloudKey, soundCloudTrackIdOf } from '@/data/soundcloud/api';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
 import { queryClient } from '@/lib/queryClient';
-import { extendStation } from '@/playback/queue/builder';
+import { extendStation, type Candidate } from '@/playback/queue/builder';
 import {
   applyJump,
   asEntry,
@@ -960,8 +961,10 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   async startRadio(track) {
+    const isSc = isSoundCloudKey(track.videoId);
+    const scId = soundCloudTrackIdOf(track.videoId);
     const activeRemote = remote();
-    if (activeRemote) {
+    if (activeRemote && !isSc) {
       const { fetchRadio } = await import('@/data/music/api');
       const { candidates, seedIsVideo } = await fetchRadio(track.videoId).catch(() => ({ candidates: [], seedIsVideo: false }));
       const extra = extendStation([track], candidates, RADIO_LENGTH, seedIsVideo && !musicOnlyActive());
@@ -971,7 +974,11 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
         return;
       }
     }
-    const source: QueueSource = { title: `${track.title} Radio`, type: 'radio', id: `RDAMVM${track.videoId}` };
+    const source: QueueSource = {
+      title: `${track.title} Radio`,
+      type: 'radio',
+      id: isSc && scId ? `sc:station:${scId}` : `RDAMVM${track.videoId}`,
+    };
     const before = get();
     const myRadioToken = ++radioToken;
     if (!before.radioActive && before.queue.length > 0 && before.index >= 0) {
@@ -988,8 +995,18 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     }
     intent();
     try {
-      const { fetchRadio } = await import('@/data/music/api');
-      const { candidates, seedIsVideo } = await fetchRadio(track.videoId);
+      let candidates: Candidate[];
+      let useSeedVideo = false;
+      if (isSc && scId) {
+        const { fetchSoundCloudRelated, filterVisibleSoundCloudTracks, soundCloudTrackToTrack } = await import('@/data/soundcloud/api');
+        const related = filterVisibleSoundCloudTracks(await fetchSoundCloudRelated(scId, 25));
+        candidates = related.map((t) => ({ track: soundCloudTrackToTrack(t), isVideo: false }));
+      } else {
+        const { fetchRadio } = await import('@/data/music/api');
+        const res = await fetchRadio(track.videoId);
+        candidates = res.candidates;
+        useSeedVideo = res.seedIsVideo && !musicOnlyActive();
+      }
       const now = get();
       // Cancelled or moved on while the station loaded: no longer wanted.
       if (myRadioToken !== radioToken || !now.radioActive || now.queue[now.index]?.track.videoId !== track.videoId) return;
@@ -997,7 +1014,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
         now.queue.map((e) => e.track),
         candidates,
         RADIO_LENGTH,
-        seedIsVideo && !musicOnlyActive(),
+        useSeedVideo,
       );
       set({ queue: [...now.queue, ...extra.map((t) => asEntry(t, 'context', source))] });
       exhaustedSeeds.delete(track.videoId);
@@ -1735,10 +1752,11 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
   if (needed <= 0) return Promise.resolve();
   // Seeded from the playing track (loadAutoplayForCurrentTrack), not the queue's tail.
   const playing = queue[index]?.track;
-  // An addon or disk-only track has no YouTube radio: the latest YouTube track before it seeds instead.
-  const seedable = (id: string) => !exhaustedSeeds.has(id) && !id.startsWith('src:') && !id.startsWith('disk:');
+  // HTTP addon and disk-only tracks have no native radio: SoundCloud and YouTube tracks both seed natively.
+  const isExternalAddon = (id: string) => id.startsWith('src:') && !isSoundCloudKey(id);
+  const seedable = (id: string) => !exhaustedSeeds.has(id) && !isExternalAddon(id) && !id.startsWith('disk:');
   let seed = playing;
-  if (seed && !seedable(seed.videoId) && (anySeed || seed.videoId.startsWith('src:') || seed.videoId.startsWith('disk:'))) {
+  if (seed && !seedable(seed.videoId) && (anySeed || isExternalAddon(seed.videoId) || seed.videoId.startsWith('disk:'))) {
     seed = queue
       .slice(0, index)
       .reverse()
@@ -1749,21 +1767,36 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
   autoplaySeed = seed.videoId;
   refilling ??= (async () => {
     try {
-      const { fetchRadio } = await import('@/data/music/api');
-      const { candidates, seedIsVideo } = await fetchRadio(seed.videoId);
+      const scId = soundCloudTrackIdOf(seed.videoId);
+      let candidates: Candidate[];
+      let useSeedVideo = false;
+      if (scId) {
+        const { fetchSoundCloudRelated, filterVisibleSoundCloudTracks, soundCloudTrackToTrack } = await import('@/data/soundcloud/api');
+        const related = filterVisibleSoundCloudTracks(await fetchSoundCloudRelated(scId, Math.max(needed + 12, 25)));
+        candidates = related.map((t) => ({ track: soundCloudTrackToTrack(t), isVideo: false }));
+      } else {
+        const { fetchRadio } = await import('@/data/music/api');
+        const res = await fetchRadio(seed.videoId);
+        candidates = res.candidates;
+        // Music-only stations stay on catalogue cuts even when a video seeded them.
+        useSeedVideo = res.seedIsVideo && !musicOnlyActive();
+      }
       const current = usePlayer.getState();
       const extra = extendStation(
         current.queue.map((e) => e.track),
         candidates,
         needed,
-        // Music-only stations stay on catalogue cuts even when a video seeded them.
-        seedIsVideo && !musicOnlyActive(),
+        useSeedVideo,
       );
       if (!extra.length) {
         exhaustedSeeds.add(seed.videoId);
         return;
       }
-      const source: QueueSource = { title: `${seed.title} Radio`, type: 'radio', id: `RDAMVM${seed.videoId}` };
+      const source: QueueSource = {
+        title: `${seed.title} Radio`,
+        type: 'radio',
+        id: scId ? `sc:station:${scId}` : `RDAMVM${seed.videoId}`,
+      };
       // Still on the same track? One that moved on gets its own top-up.
       if (current.queue[current.index]?.track.videoId !== playing.videoId || !current.autoplay) {
         autoplaySeed = null;
@@ -1796,8 +1829,8 @@ function ensureAutoplay() {
   const { autoplay, repeat, queue, index, status } = usePlayer.getState();
   if (!autoplay || repeat !== 'off' || index < 0 || status !== 'playing' || partyHooks?.inParty()) return;
   if (index + 1 < queue.length || refilling) return;
-  // Only addon rows so far: no YouTube radio to ask for (refillAutoplay's seed).
-  if (queue.slice(0, index + 1).every((e) => e.track.videoId.startsWith('src:'))) return;
+  // Only external addon/disk rows so far: no native YouTube or SoundCloud radio to ask for.
+  if (queue.slice(0, index + 1).every((e) => (e.track.videoId.startsWith('src:') && !isSoundCloudKey(e.track.videoId)) || e.track.videoId.startsWith('disk:'))) return;
   const now = Date.now();
   if (now - lastEmptyRetry < EMPTY_RETRY_MS) return;
   lastEmptyRetry = now;

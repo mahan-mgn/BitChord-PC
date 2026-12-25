@@ -1,4 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
+import type { SoundCloudStreamFormat } from '@bitchord/shared/bridge';
 import { ChevronDown, ChevronUp, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -31,10 +32,28 @@ const SLACK_CHOICES = Array.from({ length: MAX_LENGTH_SLACK_SEC - MIN_LENGTH_SLA
   return { value: sec, label: `${sec} s${sec === DEFAULT_LENGTH_SLACK_SEC ? ' (default)' : ''}` };
 });
 
+const SOUNDCLOUD_FORMAT_CHOICES: { value: SoundCloudStreamFormat; label: string }[] = [
+  { value: 'auto', label: 'Best Available (AAC 160 kbps)' },
+  { value: 'mp3', label: 'MP3 Direct (128 kbps)' },
+  { value: 'opus', label: 'Data Saver (Opus / AAC 96 kbps)' },
+];
+
 /** Addons (the phone's Sources screen, for addons): add, test, order, switch off, pick a quality. */
 export default function AddonsPage() {
   const loaded = useAddons((s) => s.loaded);
   const sources = useAddons((s) => s.sources);
+  const soundCloudEnabled = useAddons((s) => s.soundCloudEnabled);
+  const setSoundCloudEnabled = useAddons((s) => s.setSoundCloudEnabled);
+  const soundCloudMatchTracks = useAddons((s) => s.soundCloudMatchTracks);
+  const setSoundCloudMatchTracks = useAddons((s) => s.setSoundCloudMatchTracks);
+  const soundCloudStreamFormat = useAddons((s) => s.soundCloudStreamFormat);
+  const setSoundCloudStreamFormat = useAddons((s) => s.setSoundCloudStreamFormat);
+  const hideSoundCloudPreviews = useAddons((s) => s.hideSoundCloudPreviews);
+  const setHideSoundCloudPreviews = useAddons((s) => s.setHideSoundCloudPreviews);
+  const soundCloudAutoMatchPreviews = useAddons((s) => s.soundCloudAutoMatchPreviews);
+  const setSoundCloudAutoMatchPreviews = useAddons((s) => s.setSoundCloudAutoMatchPreviews);
+  const soundCloudLiveComments = useAddons((s) => s.soundCloudLiveComments);
+  const setSoundCloudLiveComments = useAddons((s) => s.setSoundCloudLiveComments);
   const playFromAddons = useAddons((s) => s.playFromAddons);
   const setPlayFromAddons = useAddons((s) => s.setPlayFromAddons);
   const directSourceStream = useAddons((s) => s.directSourceStream);
@@ -44,64 +63,109 @@ export default function AddonsPage() {
   const inParty = useParty((s) => !!s.code);
   useEffect(() => void ensureAddonsLoaded(), []);
 
-  if (!config.desktop) {
-    return (
-      <div className={settingsUi.centered}>
-        <PageHeader title="Addons" back fallback="/settings" />
-        <p className={`${settingsUi.footer} mt-5`}>Addons are available in the BitChord desktop app and the Android app.</p>
-      </div>
-    );
-  }
-
   return (
     <div className={settingsUi.centered}>
-      <PageHeader title="Addons" back fallback="/settings" />
+      <PageHeader title="Sources & Addons" back fallback="/settings" />
       <div className={settingsUi.body}>
+        <h2 className={settingsUi.sectionHeaderFirst}>Built-in Sources</h2>
         <section className={settingsUi.group}>
           <Toggle
-            label="Play From Addons"
-            detail="When an addon has a song, play it from there, in the best quality it offers. YouTube Music plays the rest."
-            checked={playFromAddons}
-            onChange={setPlayFromAddons}
+            label="SoundCloud"
+            detail="Show SoundCloud in Search and the sidebar, and stream or download SoundCloud tracks directly."
+            checked={soundCloudEnabled}
+            onChange={setSoundCloudEnabled}
           />
-          {/* Off for the length of a party, as on the phone: a sync must never wait on an addon. */}
-          <Toggle
-            label="Direct Source Stream"
-            detail={
-              inParty
-                ? 'Off while you’re in a Listen Together party.'
-                : 'Wait for your addons before a song starts, so it plays from one from the first note. Off, a song starts on whichever answers first, and a better copy takes over mid-song.'
-            }
-            checked={directSourceStream && !inParty}
-            onChange={setDirectSourceStream}
-            disabled={inParty}
-          />
-          <div className={settingsUi.integrationPlain}>
-            <span className={settingsUi.integrationName}>Track Length Tolerance</span>
-            <Select<number>
-              value={lengthSlackSec}
-              options={SLACK_CHOICES}
-              onChange={setLengthSlackSec}
-              label="Track length tolerance"
-            />
-          </div>
+          {soundCloudEnabled && (
+            <>
+              <Toggle
+                label="Match YouTube Tracks on SoundCloud"
+                detail="Look up YouTube Music songs on SoundCloud when no higher-ranked addon has them."
+                checked={soundCloudMatchTracks}
+                onChange={setSoundCloudMatchTracks}
+              />
+              <div className={settingsUi.integrationPlain}>
+                <span className={settingsUi.integrationName}>SoundCloud Stream Format</span>
+                <Select<SoundCloudStreamFormat>
+                  value={soundCloudStreamFormat}
+                  options={SOUNDCLOUD_FORMAT_CHOICES}
+                  onChange={setSoundCloudStreamFormat}
+                  label="SoundCloud stream format"
+                />
+              </div>
+              <Toggle
+                label="Hide 30s Preview Tracks"
+                detail="Filter out 30-second SoundCloud Go+ preview snippets from charts, feeds, search, and radio."
+                checked={hideSoundCloudPreviews}
+                onChange={setHideSoundCloudPreviews}
+              />
+              <Toggle
+                label="Auto-match 30s Previews"
+                detail="When a SoundCloud track only offers a 30-second preview, automatically play the full track from your addons or YouTube Music."
+                checked={soundCloudAutoMatchPreviews}
+                onChange={setSoundCloudAutoMatchPreviews}
+              />
+              <Toggle
+                label="Live Timed Comments"
+                detail="Show a floating timed comment on the full-screen player as playback reaches it."
+                checked={soundCloudLiveComments}
+                onChange={setSoundCloudLiveComments}
+              />
+            </>
+          )}
         </section>
-        <p className={settingsUi.footer}>
-          How far an addon’s copy may run from the song’s length and still count as the same recording. Larger accepts more
-          matches; smaller is stricter. The default is {DEFAULT_LENGTH_SLACK_SEC} seconds. When a song plays from YouTube, the
-          addons keep looking, and a lossless copy, or one clearly better than YouTube’s, takes over. Upgrade Quality and Revert to
-          Original in the song’s menu do it by hand.
-        </p>
 
-        <h2 className={settingsUi.sectionHeader}>Your Addons</h2>
-        <section className={settingsUi.group}>
-          {loaded && sources.map((source, i) => <AddonRow key={source.id} source={source} first={i === 0} last={i === sources.length - 1} />)}
-          <AddAddon />
-        </section>
-        <p className={settingsUi.footer}>
-          An addon is a server you host or were given a link to. BitChord asks it for songs over plain HTTP; no code is downloaded or run.
-          Addons are asked in this order, before YouTube Music.
-        </p>
+        {!config.desktop ? (
+          <p className={`${settingsUi.footer} mt-5`}>Custom HTTP addons are available in the BitChord desktop app and the Android app.</p>
+        ) : (
+          <>
+            <h2 className={settingsUi.sectionHeader}>Playback</h2>
+            <section className={settingsUi.group}>
+              <Toggle
+                label="Play From Addons"
+                detail="When an addon has a song, play it from there, in the best quality it offers. YouTube Music plays the rest."
+                checked={playFromAddons}
+                onChange={setPlayFromAddons}
+              />
+              {/* Off for the length of a party, as on the phone: a sync must never wait on an addon. */}
+              <Toggle
+                label="Direct Source Stream"
+                detail={
+                  inParty
+                    ? 'Off while you’re in a Listen Together party.'
+                    : 'Wait for your addons before a song starts, so it plays from one from the first note. Off, a song starts on whichever answers first, and a better copy takes over mid-song.'
+                }
+                checked={directSourceStream && !inParty}
+                onChange={setDirectSourceStream}
+                disabled={inParty}
+              />
+              <div className={settingsUi.integrationPlain}>
+                <span className={settingsUi.integrationName}>Track Length Tolerance</span>
+                <Select<number>
+                  value={lengthSlackSec}
+                  options={SLACK_CHOICES}
+                  onChange={setLengthSlackSec}
+                  label="Track length tolerance"
+                />
+              </div>
+            </section>
+            <p className={settingsUi.footer}>
+              How far an addon’s copy may run from the song’s length and still count as the same recording. Larger accepts more
+              matches; smaller is stricter. The default is {DEFAULT_LENGTH_SLACK_SEC} seconds. When a song plays from YouTube, the
+              addons keep looking, and a lossless copy, or one clearly better than YouTube’s, takes over. Upgrade Quality and Revert to
+              Original in the song’s menu do it by hand.
+            </p>
+
+            <h2 className={settingsUi.sectionHeader}>Your Addons</h2>
+            <section className={settingsUi.group}>
+              {loaded && sources.map((source, i) => <AddonRow key={source.id} source={source} first={i === 0} last={i === sources.length - 1} />)}
+              <AddAddon />
+            </section>
+            <p className={settingsUi.footer}>
+              An addon is a server you host or were given a link to. BitChord asks it for songs over plain HTTP; no code is downloaded or run.
+              Addons are asked in this order, before YouTube Music.
+            </p>
+          </>
+        )}
       </div>
     </div>
   );

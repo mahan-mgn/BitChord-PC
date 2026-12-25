@@ -61,7 +61,13 @@ export function describeStream(np: NowPlaying): string | null {
     s.channels ? ({ 1: 'Mono', 2: 'Stereo' } as Record<number, string>)[s.channels] ?? `${s.channels} channels` : null,
     s.itag ? `itag ${s.itag}` : null,
     // Local Storage download, an addon by name ("Unified addon"), or YouTube by client and mode.
-    s.mode === 'local' ? 'Local Storage' : s.mode === 'addon' ? `${s.client} addon` : `${s.client} ${s.mode}`,
+    s.mode === 'local'
+      ? 'Local Storage'
+      : s.mode === 'addon'
+        ? s.client === 'SoundCloud'
+          ? 'SoundCloud'
+          : `${s.client} addon`
+        : `${s.client} ${s.mode}`,
   ];
   return parts.filter(Boolean).join(' · ');
 }

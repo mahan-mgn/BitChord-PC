@@ -3,10 +3,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { create } from 'zustand';
 
 const pings: string[] = [];
+const scPlays: Array<{ trackId: string; contextUrn?: string | null }> = [];
+const invalidatedKeys: unknown[] = [];
 const ended = new Set<() => void>();
 const audio: { currentTime: number; ended?: boolean } = { currentTime: 0, ended: false };
 let restoredPlayback = false;
-const player = create<{ nowPlaying: { videoId: string } | null; status: string }>()(() => ({ nowPlaying: null, status: 'idle' }));
+const player = create<{
+  nowPlaying: { videoId: string } | null;
+  status: string;
+  queue?: Array<{ source?: { title: string; type: string; id?: string } }>;
+  index?: number;
+}>()(() => ({ nowPlaying: null, status: 'idle', queue: [], index: 0 }));
 
 vi.mock('@/state/player', () => ({
   usePlayer: player,
@@ -17,18 +24,33 @@ vi.mock('@/state/player', () => ({
     return () => ended.delete(listener);
   },
 }));
+const mockBridge = {
+  call: async (method: string, params: Record<string, unknown>) => {
+    if (method === 'soundcloud.recordPlay') {
+      scPlays.push({
+        trackId: String(params.trackId),
+        contextUrn: (params.contextUrn as string | null | undefined) ?? null,
+      });
+      return { ok: true };
+    }
+    pings.push(String(params.url));
+    return { status: 204 };
+  },
+};
+
 vi.mock('@/extension/bridge', () => ({
-  getBridge: () => ({
-    call: async (_: string, { url }: { url: string }) => {
-      pings.push(url);
-      return { status: 204 };
-    },
-  }),
+  getBridge: () => mockBridge,
 }));
 vi.mock('@/extension/useExtension', () => ({ extensionQueryKey: ['extension'] }));
+vi.mock('@/extension/useSoundCloudAuth', () => ({ soundCloudSupported: () => true }));
 vi.mock('@/extension/useYtAuth', () => ({ ensureYtAuth: async () => ({ signedIn: true }) }));
 vi.mock('@/lib/queryClient', () => ({
-  queryClient: { getQueryData: () => ({ info: { capabilities: ['yt.stats'] } }), invalidateQueries: async () => {} },
+  queryClient: {
+    getQueryData: () => ({ info: { capabilities: ['yt.stats', 'soundcloud'] }, bridge: mockBridge }),
+    invalidateQueries: async (opts: { queryKey: unknown }) => {
+      invalidatedKeys.push(opts.queryKey);
+    },
+  },
 }));
 vi.mock('youtubei.js/web', () => ({ Constants: { CLIENTS: { YTMUSIC: { VERSION: '1.0' } } } }));
 vi.mock('./youtube/innertube', () => ({
@@ -56,10 +78,12 @@ describe('history reporting', () => {
     stop?.();
     stop = null;
     pings.length = 0;
+    scPlays.length = 0;
+    invalidatedKeys.length = 0;
     audio.currentTime = 0;
     audio.ended = false;
     restoredPlayback = false;
-    player.setState({ nowPlaying: null, status: 'idle' });
+    player.setState({ nowPlaying: null, status: 'idle', queue: [], index: 0 });
   });
 
   it('closes a play that ran to its end, so a repeat-one loop is a new play', async () => {
@@ -104,5 +128,62 @@ describe('history reporting', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(playbacks()).toBe(0);
+  });
+
+  it('records SoundCloud plays after 1s threshold with playlist context and invalidates history', async () => {
+    vi.useFakeTimers();
+    try {
+      stop = startHistoryReporting();
+      player.setState({
+        nowPlaying: { videoId: 'src:soundcloud::2054032840' },
+        status: 'playing',
+        queue: [{ source: { title: 'My Mix', type: 'playlist', id: 'soundcloud:987654' } }],
+        index: 0,
+      });
+
+      // Not yet recorded before 1 second
+      await vi.advanceTimersByTimeAsync(500);
+      expect(scPlays).toHaveLength(0);
+
+      // Recorded after 1 second
+      await vi.advanceTimersByTimeAsync(600);
+      expect(scPlays).toEqual([{ trackId: '2054032840', contextUrn: 'soundcloud:playlists:987654' }]);
+
+      // History query invalidated ~1.5s later
+      await vi.advanceTimersByTimeAsync(1_600);
+      expect(invalidatedKeys).toContainEqual(['soundcloud', 'library', 'history']);
+
+      // Repeat-one triggers a new play
+      audio.currentTime = 0;
+      ended.forEach((listener) => listener());
+      player.setState({ status: 'buffering' });
+      player.setState({ status: 'playing' });
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(scPlays).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips SoundCloud recording if paused before 1s or restored from saved playback', async () => {
+    vi.useFakeTimers();
+    try {
+      stop = startHistoryReporting();
+      player.setState({
+        nowPlaying: { videoId: 'src:soundcloud::111222' },
+        status: 'playing',
+      });
+      await vi.advanceTimersByTimeAsync(400);
+      player.setState({ status: 'paused' });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(scPlays).toHaveLength(0);
+
+      restoredPlayback = true;
+      player.setState({ nowPlaying: { videoId: 'src:soundcloud::333444' }, status: 'playing' });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(scPlays).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
