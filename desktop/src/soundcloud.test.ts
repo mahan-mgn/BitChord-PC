@@ -331,11 +331,13 @@ describe('extension/lib/soundcloud', () => {
     ).toBe(true);
   });
 
-  it('fetches followingIds from /users/:userId/followings/ids and system playlist likes', async () => {
+  it('fetches followingIds from /users/:userId/followings/ids, system playlist likes, and repost IDs with limit=200', async () => {
     const requestedPaths: string[] = [];
+    const seenLimits = new Map<string, string | null>();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const u = new URL(String(input));
       requestedPaths.push(u.pathname);
+      seenLimits.set(u.pathname, u.searchParams.get('limit'));
       if (u.pathname === '/me') {
         return new Response(JSON.stringify({ id: 122170088, username: 'Mahan' }), { status: 200 });
       }
@@ -348,14 +350,24 @@ describe('extension/lib/soundcloud', () => {
       if (u.pathname === '/me/playlist_likes/ids') {
         return new Response(JSON.stringify({ collection: [101] }), { status: 200 });
       }
+      if (u.pathname === '/me/track_reposts/ids') {
+        return new Response(JSON.stringify({ collection: [201] }), { status: 200 });
+      }
+      if (u.pathname === '/me/playlist_reposts/ids') {
+        return new Response(JSON.stringify({ collection: [301] }), { status: 200 });
+      }
       return new Response(JSON.stringify({ collection: [] }), { status: 200 });
     });
 
     const state = await libraryState(true);
     expect(requestedPaths).toContain('/users/122170088/followings/ids');
     expect(requestedPaths).not.toContain('/me/followings/ids');
+    expect(seenLimits.get('/me/track_reposts/ids')).toBe('200');
+    expect(seenLimits.get('/me/playlist_reposts/ids')).toBe('200');
     expect(state.followingIds).toEqual(['969015769', '42']);
     expect(state.likedPlaylistIds).toEqual(['101', 'soundcloud:system-playlists:your-mix:1']);
+    expect(state.repostedTrackIds).toEqual(['201']);
+    expect(state.repostedPlaylistIds).toEqual(['301']);
   });
 
   it('records SoundCloud play history via POST /me/play-history', async () => {
@@ -534,8 +546,10 @@ describe('extension/lib/soundcloud', () => {
   });
 
   it('hydrates missing reposted tracks and albums from /me/*_reposts/ids when stream reposts is empty', async () => {
+    const seenLimits = new Map<string, string | null>();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const u = new URL(String(input));
+      seenLimits.set(u.pathname, u.searchParams.get('limit'));
       if (u.pathname === '/me') {
         return new Response(JSON.stringify({ id: 55, username: 'Me' }), { status: 200 });
       }
@@ -564,6 +578,8 @@ describe('extension/lib/soundcloud', () => {
     });
 
     const res = await reposts(35);
+    expect(seenLimits.get('/me/track_reposts/ids')).toBe('200');
+    expect(seenLimits.get('/me/playlist_reposts/ids')).toBe('200');
     expect(res.tracks.map((t) => t.id)).toEqual(['701']);
     expect(res.playlists.map((p) => p.id)).toEqual(['801']);
     expect(res.playlists[0]?.isAlbum).toBe(true);
@@ -651,6 +667,54 @@ describe('extension/lib/soundcloud', () => {
     const reordered = await updatePlaylistTracks('700', { trackIds: ['30', '10', '20'] });
     expect(reordered.tracks?.map((t) => t.id)).toEqual(['30', '10', '20']);
     expect(putBodies[2]).toEqual({ playlist: { tracks: [30, 10, 20] } });
+  });
+
+  it('refetches the playlist when PUT /playlists/:id returns a sparse response', async () => {
+    let getCount = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/me') {
+        return new Response(JSON.stringify({ id: 55, username: 'Me' }), { status: 200 });
+      }
+      if (u.pathname === '/playlists/701') {
+        if (init?.method === 'PUT') {
+          return new Response(
+            JSON.stringify({
+              id: 701,
+              title: 'Sparse Playlist',
+              permalink_url: 'https://soundcloud.com/me/sets/sparse-playlist',
+            }),
+            { status: 200 },
+          );
+        }
+        getCount++;
+        return new Response(
+          JSON.stringify({
+            id: 701,
+            title: 'Sparse Playlist',
+            sharing: 'private',
+            track_count: getCount === 1 ? 1 : 2,
+            user: { id: 55, username: 'Me' },
+            tracks:
+              getCount === 1
+                ? [{ id: 10, title: 'T10', duration: 120000, user: { id: 55, username: 'Me' } }]
+                : [
+                    { id: 10, title: 'T10', duration: 120000, user: { id: 55, username: 'Me' } },
+                    { id: 20, title: 'T20', duration: 130000, user: { id: 55, username: 'Me' } },
+                  ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const updated = await updatePlaylistTracks('701', { addTrackIds: ['20'] });
+    expect(getCount).toBe(2);
+    expect(updated.owner).toBe('Me');
+    expect(updated.sharing).toBe('private');
+    expect(updated.trackCount).toBe(2);
+    expect(updated.tracks?.map((t) => t.id)).toEqual(['10', '20']);
   });
 
   it('normalizes encoded/quoted oauth_token cookies and keeps session saved across 401/500 and cookie loss until explicit sign-out', async () => {

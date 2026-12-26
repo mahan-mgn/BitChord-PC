@@ -554,7 +554,18 @@ export function useUpdateSoundCloudPlaylistTracks() {
       removeTrackId?: string;
     }) => updateSoundCloudPlaylistTracks(playlistId, { trackIds, addTrackIds, removeTrackId }),
     onSuccess: (updated, { playlistId }) => {
-      queryClient.setQueryData(soundCloudKeys.playlist(playlistId), updated);
+      queryClient.setQueryData(soundCloudKeys.playlist(playlistId), (prev: SoundCloudPlaylist | undefined) => {
+        if (!prev) return updated;
+        return {
+          ...prev,
+          ...updated,
+          owner: updated.owner ?? prev.owner,
+          ownerId: updated.ownerId ?? prev.ownerId,
+          sharing: updated.sharing ?? prev.sharing,
+          artworkUrl: updated.artworkUrl ?? prev.artworkUrl,
+        };
+      });
+      void queryClient.invalidateQueries({ queryKey: soundCloudKeys.playlist(playlistId) });
       void queryClient.invalidateQueries({ queryKey: soundCloudKeys.playlists });
     },
   });

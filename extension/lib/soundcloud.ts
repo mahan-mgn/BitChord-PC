@@ -1153,7 +1153,7 @@ export async function libraryState(refresh = false): Promise<SoundCloudLibrarySt
     return cachedLibraryState.value;
   }
 
-  const fetchIds = async (path: string): Promise<string[]> => {
+  const fetchIds = async (path: string, limit = 5000): Promise<string[]> => {
     const out: string[] = [];
     const seenHrefs = new Set<string>();
     let nextUrl: string | null = path;
@@ -1161,7 +1161,7 @@ export async function libraryState(refresh = false): Promise<SoundCloudLibrarySt
       const res: { collection?: (string | number)[]; next_href?: string | null } = await apiGet<{
         collection?: (string | number)[];
         next_href?: string | null;
-      }>(nextUrl, page === 0 ? { limit: 5000, linked_partitioning: 1 } : {}, true).catch(() => ({ collection: [] }));
+      }>(nextUrl, page === 0 ? { limit, linked_partitioning: 1 } : {}, true).catch(() => ({ collection: [] }));
       const items = res.collection ?? [];
       for (const id of items) {
         const s = String(id).trim();
@@ -1185,10 +1185,10 @@ export async function libraryState(refresh = false): Promise<SoundCloudLibrarySt
     ownedRes,
   ] = await Promise.all([
     fetchIds('/me/track_likes/ids'),
-    fetchIds('/me/track_reposts/ids'),
+    fetchIds('/me/track_reposts/ids', 200),
     fetchIds('/me/playlist_likes/ids'),
     fetchIds('/me/system_playlist_likes/urns'),
-    fetchIds('/me/playlist_reposts/ids'),
+    fetchIds('/me/playlist_reposts/ids', 200),
     fetchIds(`/users/${encodeURIComponent(userId)}/followings/ids`),
     apiGet<{ collection?: RawPlaylist[] }>(`/users/${encodeURIComponent(userId)}/playlists`, { limit: 200 }, true).catch(
       () => ({ collection: [] }),
@@ -1391,12 +1391,8 @@ export async function reposts(
   // reposted tracks/albums/playlists show up even if /stream/users/:id/reposts lags or returns empty.
   const seenTrackIds = new Set(result.tracks.map((t) => t.id));
   const mergedTracks = [...result.tracks];
-  const repostedTrackIds = await apiGet<{ collection?: Array<string | number> }>(
-    '/me/track_reposts/ids',
-    { limit: 5000, linked_partitioning: 1 },
-    true,
-  )
-    .then((r) => (r.collection ?? []).map((x) => String(x)).filter(Boolean))
+  const repostedTrackIds = await fetchPaged<string | number>('/me/track_reposts/ids', {}, true, 10)
+    .then((list) => list.map((x) => String(x)).filter(Boolean))
     .catch(() => [] as string[]);
   const missingTrackIds = repostedTrackIds.filter((id) => !seenTrackIds.has(id)).slice(0, 100);
   for (let i = 0; i < missingTrackIds.length; i += 50) {
@@ -1413,12 +1409,8 @@ export async function reposts(
 
   const seenPlaylistIds = new Set(result.playlists.map((p) => p.id));
   const mergedPlaylists = [...result.playlists];
-  const repostedPlaylistIds = await apiGet<{ collection?: Array<string | number> }>(
-    '/me/playlist_reposts/ids',
-    { limit: 5000, linked_partitioning: 1 },
-    true,
-  )
-    .then((r) => (r.collection ?? []).map((x) => String(x)).filter(Boolean))
+  const repostedPlaylistIds = await fetchPaged<string | number>('/me/playlist_reposts/ids', {}, true, 10)
+    .then((list) => list.map((x) => String(x)).filter(Boolean))
     .catch(() => [] as string[]);
   const missingPlaylistIds = repostedPlaylistIds.filter((id) => !seenPlaylistIds.has(id)).slice(0, 20);
   for (const pid of missingPlaylistIds) {
@@ -1839,6 +1831,17 @@ export async function updatePlaylistTracks(
     { playlist: { tracks: numericTrackIds(nextIds) } },
   );
   invalidateLibraryCache();
+  // SoundCloud's live PUT /playlists/:id sometimes returns a sparse object without
+  // tracks, owner, or sharing metadata. Re-fetch when tracks/metadata are missing.
+  const sparse =
+    (nextIds.length > 0 && !(res?.tracks?.length)) ||
+    (!res?.user && !res?.sharing);
+  if (sparse) {
+    const fresh = await playlist(playlistId).catch(() => null);
+    if (fresh && (nextIds.length === 0 || (fresh.tracks?.length ?? 0) > 0 || fresh.trackCount > 0)) {
+      return fresh;
+    }
+  }
   const tracks = await hydrateTracks(res?.tracks ?? []);
   const mapped = mapPlaylist({ ...res, tracks: [] }, false);
   if (!mapped) throw new Error('Failed to update SoundCloud playlist');
