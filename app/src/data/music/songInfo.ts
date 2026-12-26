@@ -348,7 +348,7 @@ export async function fetchSongInfo(videoId: string, track: Track): Promise<Song
     }
 
     return {
-      album: sc.labelName ?? sc.genre ?? track.album?.name ?? null,
+      album: sc.publisherMetadata?.albumTitle ?? track.album?.name ?? sc.labelName ?? null,
       releaseYear: yearMatch ? yearMatch[0] : null,
       releaseDate,
       views: sc.playbackCount != null ? String(sc.playbackCount) : null,

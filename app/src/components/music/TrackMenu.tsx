@@ -195,7 +195,10 @@ function SoundCloudPlaylistChoices({
                   toast(`Created “${title}”`);
                   onDone();
                 },
-                onError: () => toast('Couldn’t create SoundCloud playlist'),
+                onError: (err) => {
+                  const msg = err instanceof Error && err.message.trim() ? err.message : 'Couldn’t create SoundCloud playlist';
+                  toast(msg);
+                },
               },
             );
           }}

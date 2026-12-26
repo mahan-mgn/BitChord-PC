@@ -124,10 +124,16 @@ describe('SoundCloud mappers, genres, and routes', () => {
       videoId: 'src:soundcloud::2054032840',
       title: 'Night Ride',
       artists: [{ name: 'Synthwave Radio', id: 'sc:998877' }],
+      album: null,
       durationSec: 214,
       index: 3,
       plays: '45.2K plays',
     });
+    const withAlbum = soundCloudTrackToTrack({
+      ...SAMPLE_TRACK,
+      publisherMetadata: { albumTitle: 'Midnight Signals' },
+    });
+    expect(withAlbum.album).toEqual({ name: 'Midnight Signals', id: null });
     expect(getSoundCloudTrackMeta(track.videoId)?.permalinkUrl).toBe('https://soundcloud.com/synthwave/night-ride');
     expect(artistHref(track.artists[0]!.id)).toBe('/soundcloud/artist/998877');
 
@@ -249,6 +255,12 @@ describe('SoundCloud mappers, genres, and routes', () => {
     expect(info.likes).toBe('1.2K');
     expect(info.comments).toBe('42');
     expect(info.credits.some((c) => c.role === 'BPM' && c.text === '124')).toBe(true);
+
+    const noLabelTrack: SoundCloudTrack = { ...SAMPLE_TRACK, id: '2054032841', labelName: null };
+    mockBridgeCall.mockResolvedValueOnce(noLabelTrack);
+    const noLabelMapped = soundCloudTrackToTrack(noLabelTrack);
+    const noLabelInfo = await fetchSongInfo(noLabelMapped.videoId, noLabelMapped);
+    expect(noLabelInfo.album).toBeNull();
   });
 
   it('marks preview flag, filters only snipped previews, and passes preferred stream format', async () => {

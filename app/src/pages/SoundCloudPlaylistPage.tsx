@@ -441,7 +441,9 @@ export default function SoundCloudPlaylistPage() {
     if (!data) return [];
     return rawPlaylistTracks.map((t, i) => {
       const mapped = soundCloudTrackToTrack(t, i + 1);
-      return isOwned ? { ...mapped, removal: { playlistId: `sc:${data.id}`, setVideoId: t.id } } : mapped;
+      const withAlbum =
+        data.isAlbum && !mapped.album ? { ...mapped, album: { name: data.title, id: null } } : mapped;
+      return isOwned ? { ...withAlbum, removal: { playlistId: `sc:${data.id}`, setVideoId: t.id } } : withAlbum;
     });
   }, [data, rawPlaylistTracks, isOwned]);
 

@@ -3,6 +3,7 @@ import { useLikeStatus, useSetLiked, useSignedIn } from '@/data/music/queries';
 import { soundCloudTrackIdOf } from '@/data/soundcloud/api';
 import { useSetSoundCloudTrackLike, useSoundCloudLibraryState } from '@/data/soundcloud/queries';
 import { useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
+import { toast } from '@/state/toast';
 
 interface FavoriteButtonProps {
   videoId: string | null;
@@ -32,7 +33,15 @@ function SoundCloudFavoriteButton({
       disabled={libraryState.isPending}
       onClick={(event) => {
         event.stopPropagation();
-        setLike.mutate({ trackId, liked: !liked });
+        setLike.mutate(
+          { trackId, liked: !liked },
+          {
+            onError: (err) => {
+              const msg = err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update SoundCloud likes';
+              toast(msg);
+            },
+          },
+        );
       }}
     >
       {liked ? <StarFilledIcon size={size} /> : <StarIcon size={size} />}

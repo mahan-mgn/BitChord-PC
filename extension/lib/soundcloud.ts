@@ -571,7 +571,7 @@ async function apiRequest<T>(
 
     const res = await fetch(url.toString(), {
       method,
-      credentials: 'omit',
+      credentials: method !== 'GET' && withAuth && token ? 'include' : 'omit',
       headers,
       ...(requestBody !== undefined ? { body: requestBody } : {}),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),

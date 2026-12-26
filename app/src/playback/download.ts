@@ -447,6 +447,7 @@ async function enrichTrackMetadata(track: Track): Promise<EnrichedTrackMeta> {
   if (isSoundCloudKey(track.videoId)) {
     const scMeta = getSoundCloudTrackMeta(track.videoId);
     if (scMeta) {
+      const albumTitle = scMeta.publisherMetadata?.albumTitle?.trim() || null;
       genre = scMeta.genre?.trim() || null;
       const yearMatch = /^(\d{4})/.exec(scMeta.releaseDate ?? '');
       year = yearMatch?.[1] ?? null;
@@ -456,7 +457,7 @@ async function enrichTrackMetadata(track: Track): Promise<EnrichedTrackMeta> {
       sourceUrl = scMeta.permalinkUrl?.trim() || null;
       resolved = mergeTrackMeta(resolved, {
         artists: scMeta.artist ? [{ name: scMeta.artist, id: scMeta.artistId ? `sc:${scMeta.artistId}` : null }] : resolved.artists,
-        album: resolved.album?.name ? resolved.album : (genre ? { name: genre, id: null } : null),
+        album: resolved.album?.name ? resolved.album : (albumTitle ? { name: albumTitle, id: null } : null),
         thumbnail: scMeta.artworkUrl ? highestArtwork(scMeta.artworkUrl) : resolved.thumbnail,
         durationSec: scMeta.durationSec ?? resolved.durationSec,
       });

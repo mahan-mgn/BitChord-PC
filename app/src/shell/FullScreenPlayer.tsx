@@ -1154,13 +1154,17 @@ export function FullScreenPlayer() {
 
           <div data-fs-controls className="will-change-[transform,opacity]">
             <div className={`flex items-center gap-3${theater ? '' : ' mt-[clamp(20px,3.2vh,32px)]'}${column ? ' max-md:mt-0' : ''}`}>
-            {/* As the mini player's: the title opens the album, each credited name its artist. */}
+            {/* As the mini player's: SoundCloud titles open Behind this track; other titles open the album. */}
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <div className="flex min-w-0 items-center">
                 <PageLink
                   className={`min-w-0 max-w-full self-start truncate type-[600_17px/22px] ${pageLink}`}
-                  href={albumHref(album?.id ?? null)}
-                  resolve={() => albumPageFor(videoId, album, [title, artist].filter(Boolean).join(' '))}
+                  href={scTrackId ? `/soundcloud/track/${encodeURIComponent(scTrackId)}` : albumHref(album?.id ?? null)}
+                  resolve={
+                    scTrackId
+                      ? () => Promise.resolve(`/soundcloud/track/${encodeURIComponent(scTrackId)}`)
+                      : () => albumPageFor(videoId, album, [title, artist].filter(Boolean).join(' '))
+                  }
                 >
                   {title}
                 </PageLink>

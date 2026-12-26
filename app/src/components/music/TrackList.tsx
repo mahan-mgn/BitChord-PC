@@ -305,10 +305,26 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
   const scLikedSet = useMemo(() => new Set(scLibrary.data?.likedTrackIds ?? []), [scLibrary.data?.likedTrackIds]);
   const scRepostedSet = useMemo(() => new Set(scLibrary.data?.repostedTrackIds ?? []), [scLibrary.data?.repostedTrackIds]);
   const handleToggleScLike = (trackId: string, liked: boolean) => {
-    setScLike.mutate({ trackId, liked }, { onError: () => toast('Couldn’t update SoundCloud likes') });
+    setScLike.mutate(
+      { trackId, liked },
+      {
+        onError: (err) => {
+          const msg = err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update SoundCloud likes';
+          toast(msg);
+        },
+      },
+    );
   };
   const handleToggleScRepost = (trackId: string, reposted: boolean) => {
-    setScRepost.mutate({ trackId, reposted }, { onError: () => toast('Couldn’t update SoundCloud reposts') });
+    setScRepost.mutate(
+      { trackId, reposted },
+      {
+        onError: (err) => {
+          const msg = err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update SoundCloud reposts';
+          toast(msg);
+        },
+      },
+    );
   };
 
   const playRow = (i: number) => {

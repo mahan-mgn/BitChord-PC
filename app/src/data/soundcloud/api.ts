@@ -93,11 +93,12 @@ export function isSoundCloudUrl(input: string): boolean {
 
 export function soundCloudTrackToTrack(track: SoundCloudTrack, index: number | null = null): Track {
   rememberSoundCloudTrack(track);
+  const albumTitle = track.publisherMetadata?.albumTitle?.trim() || null;
   return {
     videoId: soundCloudTrackKey(track.id),
     title: track.title,
     artists: [{ name: track.artist, id: track.artistId ? `sc:${track.artistId}` : null }],
-    album: track.genre ? { name: track.genre, id: null } : null,
+    album: albumTitle ? { name: albumTitle, id: null } : null,
     durationSec: track.durationSec,
     explicit: false,
     preview: track.snipped,

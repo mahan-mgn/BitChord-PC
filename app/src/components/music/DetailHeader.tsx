@@ -8,6 +8,7 @@ import { useSetSoundCloudPlaylistLike } from '@/data/soundcloud/queries';
 import { useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
 import type { QueueSource } from '@/playback/queue/timeline';
 import { usePlayer } from '@/state/player';
+import { toast } from '@/state/toast';
 import { useUi } from '@/state/ui';
 import type { AppleMotion } from '@/data/apple/motionArt';
 import type { HeaderInfo } from '@/data/music/types';
@@ -71,7 +72,17 @@ function SoundCloudDetailLibraryButton({ playlistId, saved }: { playlistId: stri
       aria-pressed={saved}
       title={saved ? 'In your library' : 'Add to Library'}
       disabled={setScSaved.isPending}
-      onClick={() => setScSaved.mutate({ playlistId, liked: !saved })}
+      onClick={() =>
+        setScSaved.mutate(
+          { playlistId, liked: !saved },
+          {
+            onError: (err) => {
+              const msg = err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update SoundCloud library';
+              toast(msg);
+            },
+          },
+        )
+      }
     >
       {saved ? <Check size={18} strokeWidth={2.4} /> : <Plus size={18} strokeWidth={2.4} />}
     </button>

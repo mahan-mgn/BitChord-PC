@@ -112,12 +112,12 @@ describe('extension/lib/soundcloud', () => {
     expect(delCall.url).not.toContain('signature=');
   });
 
-  it('uses /me/track_reposts and /me/playlist_reposts for repost mutations', async () => {
-    const calls: Array<{ url: string; method: string }> = [];
+  it('uses /me/track_reposts and /me/playlist_reposts for repost mutations with session credentials', async () => {
+    const calls: Array<{ url: string; method: string; credentials: RequestCredentials | undefined }> = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       const method = init?.method ?? 'GET';
-      calls.push({ url, method });
+      calls.push({ url, method, credentials: init?.credentials });
       if (url.includes('/me?')) {
         return new Response(JSON.stringify({ id: 122170088, username: 'Mahan' }), { status: 200 });
       }
@@ -129,12 +129,15 @@ describe('extension/lib/soundcloud', () => {
     await setPlaylistRepost('777', true);
     await setPlaylistRepost('777', false);
 
-    expect(calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+    const writes = calls.filter((c) => c.method !== 'GET');
+    expect(writes.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
       'PUT /me/track_reposts/555',
       'DELETE /me/track_reposts/555',
       'PUT /me/playlist_reposts/777',
       'DELETE /me/playlist_reposts/777',
     ]);
+    expect(writes.every((c) => c.credentials === 'include')).toBe(true);
+    expect(calls.filter((c) => c.method === 'GET').every((c) => c.credentials === 'omit')).toBe(true);
   });
 
   it('loads charts without 404ing: trending charts, hydrated featured_tracks, and search fallback', async () => {
