@@ -5,6 +5,7 @@ import {
   clearStaleSessionCookie,
   comments,
   computeFollowSignature,
+  createPlaylist,
   downsampleWaveform,
   followers,
   invalidateSession,
@@ -20,6 +21,7 @@ import {
   setFollow,
   setPlaylistLike,
   setPlaylistRepost,
+  setTrackLike,
   setTrackRepost,
   stream,
   streamFeed,
@@ -110,6 +112,66 @@ describe('extension/lib/soundcloud', () => {
     const delCall = calls.find((c) => c.method === 'DELETE')!;
     expect(delCall.url).toContain('/me/followings/969015769');
     expect(delCall.url).not.toContain('signature=');
+  });
+
+  it('creates a playlist with credentials include and numeric track IDs', async () => {
+    let seen: { method?: string; url: string; credentials?: RequestCredentials; body: unknown } | null = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/me?')) {
+        return new Response(JSON.stringify({ id: 55, username: 'Me' }), { status: 200 });
+      }
+      seen = {
+        method: init?.method,
+        url,
+        credentials: init?.credentials,
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      };
+      return new Response(
+        JSON.stringify({
+          id: 901,
+          title: 'Roadtrip',
+          sharing: 'private',
+          track_count: 2,
+          tracks: [{ id: 10 }, { id: 20 }],
+          user: { id: 55, username: 'Me' },
+        }),
+        { status: 201 },
+      );
+    });
+
+    const created = await createPlaylist('Roadtrip', 'private', ['10', '20']);
+    expect(created.id).toBe('901');
+    expect(created.title).toBe('Roadtrip');
+    expect(seen).toMatchObject({
+      method: 'POST',
+      credentials: 'include',
+      body: { playlist: { title: 'Roadtrip', sharing: 'private', tracks: [10, 20] } },
+    });
+  });
+
+  it('treats unlike 404 as idempotent and does not retry DataDome 403 blocks', async () => {
+    let putAttempts = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/me?')) {
+        return new Response(JSON.stringify({ id: 122170088, username: 'Mahan' }), { status: 200 });
+      }
+      if (init?.method === 'DELETE') {
+        return new Response('{}', { status: 404 });
+      }
+      if (init?.method === 'PUT') {
+        putAttempts++;
+        return new Response(JSON.stringify({ url: 'https://geo.captcha-delivery.com/captcha/?initialCid=x' }), {
+          status: 403,
+        });
+      }
+      return new Response(null, { status: 204 });
+    });
+
+    await expect(setTrackLike('555', false)).resolves.toEqual({ ok: true });
+    await expect(setTrackLike('555', true)).rejects.toThrow('SoundCloud blocked this action (HTTP 403)');
+    expect(putAttempts).toBe(1);
   });
 
   it('uses /me/track_reposts and /me/playlist_reposts for repost mutations with session credentials', async () => {
@@ -469,6 +531,42 @@ describe('extension/lib/soundcloud', () => {
     const l1 = await playlist('likes', 50);
     expect(l1.tracks?.map((t) => t.id)).toEqual(['301']);
     expect(l1.nextHref).toBe('https://api-v2.soundcloud.com/users/55/track_likes?offset=50');
+  });
+
+  it('hydrates missing reposted tracks and albums from /me/*_reposts/ids when stream reposts is empty', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/me') {
+        return new Response(JSON.stringify({ id: 55, username: 'Me' }), { status: 200 });
+      }
+      if (u.pathname === '/stream/users/55/reposts') {
+        return new Response(JSON.stringify({ collection: [], next_href: null }), { status: 200 });
+      }
+      if (u.pathname === '/me/track_reposts/ids') {
+        return new Response(JSON.stringify({ collection: [701] }), { status: 200 });
+      }
+      if (u.pathname === '/tracks' && u.searchParams.get('ids') === '701') {
+        return new Response(
+          JSON.stringify([{ id: 701, title: 'Fallback Repost', duration: 150000, user: { id: 9, username: 'ArtistX' } }]),
+          { status: 200 },
+        );
+      }
+      if (u.pathname === '/me/playlist_reposts/ids') {
+        return new Response(JSON.stringify({ collection: [801] }), { status: 200 });
+      }
+      if (u.pathname === '/playlists/801') {
+        return new Response(
+          JSON.stringify({ id: 801, title: 'Reposted Album', is_album: true, track_count: 6, user: { id: 9, username: 'ArtistX' } }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ collection: [] }), { status: 200 });
+    });
+
+    const res = await reposts(35);
+    expect(res.tracks.map((t) => t.id)).toEqual(['701']);
+    expect(res.playlists.map((p) => p.id)).toEqual(['801']);
+    expect(res.playlists[0]?.isAlbum).toBe(true);
   });
 
   it('fetches related artists via /users/:id/relatedartists', async () => {

@@ -244,7 +244,10 @@ function SoundCloudPlaylistChoices({
               {
                 onSuccess: () =>
                   toast(count > 1 ? `Added ${count} tracks to ${pl.title}` : `Added to ${pl.title}`),
-                onError: () => toast(`Couldn’t add to ${pl.title}`),
+                onError: (err) => {
+                  const msg = err instanceof Error && err.message.trim() ? err.message : `Couldn’t add to ${pl.title}`;
+                  toast(msg);
+                },
               },
             );
             onDone();
@@ -554,7 +557,12 @@ function SoundCloudQuickActionsGroup({ track }: { track: Track }) {
           onSelect={() =>
             setLike.mutate(
               { trackId: scId, liked: !liked },
-              { onError: () => toast('Couldn’t update SoundCloud likes') },
+              {
+                onError: (err) => {
+                  const msg = err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update SoundCloud likes';
+                  toast(msg);
+                },
+              },
             )
           }
         />
@@ -568,7 +576,12 @@ function SoundCloudQuickActionsGroup({ track }: { track: Track }) {
           onSelect={() =>
             setRepost.mutate(
               { trackId: scId, reposted: !reposted },
-              { onError: () => toast('Couldn’t update SoundCloud reposts') },
+              {
+                onError: (err) => {
+                  const msg = err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update SoundCloud reposts';
+                  toast(msg);
+                },
+              },
             )
           }
         />

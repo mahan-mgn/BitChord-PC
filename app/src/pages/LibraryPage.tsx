@@ -60,7 +60,10 @@ function CreateSoundCloudPlaylistDialog({ onClose }: { onClose: () => void }) {
           onClose();
           navigate(`/soundcloud/playlist/${encodeURIComponent(pl.id)}`);
         },
-        onError: () => toast('Couldn’t create playlist'),
+        onError: (err) => {
+          const msg = err instanceof Error && err.message.trim() ? err.message : 'Couldn’t create playlist';
+          toast(msg);
+        },
       },
     );
   };
