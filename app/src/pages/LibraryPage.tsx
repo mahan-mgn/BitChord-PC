@@ -148,6 +148,22 @@ function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
     );
   }
 
+  if (scAuth.state === 'checking') {
+    return (
+      <>
+        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+        <PlainSkeleton />
+      </>
+    );
+  }
+  if (scAuth.state === 'unavailable') {
+    return (
+      <>
+        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+        <EmptyState title="Update the extension" detail="This version of the BitChord extension doesn’t include SoundCloud yet." />
+      </>
+    );
+  }
   if (!scSignedIn) {
     return (
       <>

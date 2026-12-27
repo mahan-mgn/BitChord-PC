@@ -3,6 +3,9 @@ import { useQuery } from '@tanstack/react-query';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { firstBrowseArtwork } from '@/data/music/mappers';
 import { browseQuery, useYouTubeReady } from '@/data/music/queries';
+import { findSoundCloudGenreSpec } from '@/data/soundcloud/catalog';
+import { soundCloudGenreArtworkQuery } from '@/data/soundcloud/queries';
+import { useSoundCloudAvailable } from '@/extension/useSoundCloudAuth';
 import { sizedArtwork } from '@/lib/artwork';
 import type { Category, CategoryGroup } from '@/data/music/types';
 import { browseHref } from './links';
@@ -42,17 +45,35 @@ const tile =
 
 function CategoryTile({ category }: { category: Category }) {
   const { ready } = useYouTubeReady();
+  const soundCloudAvailable = useSoundCloudAvailable();
   const { ref, near } = useNearViewport<HTMLLIElement>();
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const isSoundCloudTile = category.link.browseId.startsWith('sc:');
+  const isSoundCloudTile = category.link.browseId.startsWith('sc:genre:');
+  const scSpec = isSoundCloudTile
+    ? findSoundCloudGenreSpec(category.link.browseId.slice('sc:genre:'.length))
+    : null;
   // The same query BrowsePage runs, so borrowing the cover also warms the
   // page the tile opens — the phone caches the shelves for the same reason.
   const browse = useQuery({ ...browseQuery(category.link), enabled: !isSoundCloudTile && ready && near });
+  const scArtwork = useQuery({
+    ...soundCloudGenreArtworkQuery(scSpec?.kind ?? 'top', scSpec?.genreUrn ?? 'soundcloud:genres:all-music'),
+    enabled: isSoundCloudTile && soundCloudAvailable && near,
+  });
   const borrowed = browse.data ? firstBrowseArtwork(browse.data) : null;
+  const scThumb = isSoundCloudTile ? (scArtwork.data ?? null) : null;
   // The URL as served is a small shelf thumbnail; stretched over a tile it
   // pixelates. Ask the CDN for the rendered size, as Artwork does
   // everywhere else (prompt §3). Wide stills keep their fixed size.
-  const artwork = borrowed ? (borrowed.wide ? borrowed.thumbnail : sizedArtwork(borrowed.thumbnail, 480)) : null;
+  const artwork = scThumb
+    ? sizedArtwork(scThumb, 480)
+    : borrowed
+      ? (borrowed.wide ? borrowed.thumbnail : sizedArtwork(borrowed.thumbnail, 480))
+      : null;
+  useEffect(() => {
+    const img = imgRef.current;
+    setLoaded(Boolean(artwork && img && img.complete && img.naturalWidth > 0));
+  }, [artwork]);
   const fade = {
     opacity: loaded ? 1 : 0,
     transition: 'opacity 300ms ease',
@@ -63,6 +84,7 @@ function CategoryTile({ category }: { category: Category }) {
         {artwork && (
           <>
             <img
+              ref={imgRef}
               src={artwork}
               alt=""
               // As with Artwork: googleusercontent throttles by Referer.

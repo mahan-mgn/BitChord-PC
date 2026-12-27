@@ -87,7 +87,9 @@ export default function SoundCloudPage() {
           </ul>
         </section>
       )}
-      {chartTracks.length > 0 && (
+      {topCharts.isError && !topCharts.data ? (
+        <LoadError error={topCharts.error} onRetry={() => void topCharts.refetch()} />
+      ) : chartTracks.length > 0 && (
         <TrackShelf
           title="Top 50 · All Music"
           to="/soundcloud/genre/chart_top_all"

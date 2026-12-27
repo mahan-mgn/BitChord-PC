@@ -30,23 +30,31 @@ export interface DispatchHost {
   broadcast(event: BridgeEvent): void;
   /** Called with the opened tab id when SoundCloud sign-in opens a new tab/window. */
   onSoundCloudSignIn?(tabId: number | undefined): void;
+  /** Called when SoundCloud responds with a DataDome verification challenge URL. */
+  onSoundCloudChallenge?(challengeUrl: string): void;
 }
 
-function failure(id: string, error: unknown): BridgeResponse {
-  const known = (error as { code?: string }).code;
-  const code: BridgeErrorCode =
-    error instanceof spotify.SpotifyAuthError || error instanceof soundcloud.SoundCloudAuthError
-      ? 'unauthenticated'
-      : known === 'forbidden' || known === 'unauthenticated' || known === 'permission'
-      ? known
-      : error instanceof TypeError
-        ? 'network'
-        : 'internal';
-  return errorResponse(id, code, error instanceof Error ? error.message : String(error));
+function createFailureHandler(host: DispatchHost): (id: string, error: unknown) => BridgeResponse {
+  return (id: string, error: unknown): BridgeResponse => {
+    if (error instanceof soundcloud.SoundCloudChallengeError) {
+      host.onSoundCloudChallenge?.(error.challengeUrl);
+    }
+    const known = (error as { code?: string }).code;
+    const code: BridgeErrorCode =
+      error instanceof spotify.SpotifyAuthError || error instanceof soundcloud.SoundCloudAuthError
+        ? 'unauthenticated'
+        : known === 'forbidden' || known === 'unauthenticated' || known === 'permission'
+        ? known
+        : error instanceof TypeError
+          ? 'network'
+          : 'internal';
+    return errorResponse(id, code, error instanceof Error ? error.message : String(error));
+  };
 }
 
 export function createDispatcher(host: DispatchHost): (request: BridgeRequest) => Promise<BridgeResponse> {
   const { broadcast } = host;
+  const failure = createFailureHandler(host);
 
   return async function handle(request: BridgeRequest): Promise<BridgeResponse> {
     if (request.protocol !== BRIDGE_PROTOCOL) {

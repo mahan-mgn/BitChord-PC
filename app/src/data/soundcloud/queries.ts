@@ -59,6 +59,8 @@ export const soundCloudKeys = {
     ['soundcloud', 'charts', kind, genre, limit] as const,
   chartsInfinite: (kind: 'top' | 'trending', genre: string, limit = 50) =>
     ['soundcloud', 'charts', 'infinite', kind, genre, limit] as const,
+  genreArtwork: (kind: 'top' | 'trending', genre: string) =>
+    ['soundcloud', 'genreArtwork', kind, genre] as const,
   streamFeed: ['soundcloud', 'library', 'streamFeed'] as const,
   streamFeedInfinite: (limit = 35) => ['soundcloud', 'library', 'streamFeed', 'infinite', limit] as const,
   likedTracksInfinite: (limit = 50) => ['soundcloud', 'library', 'likedTracks', 'infinite', limit] as const,
@@ -203,6 +205,62 @@ export function useInfiniteSoundCloudCharts(
     getNextPageParam: (lastPage) => lastPage.nextOffset ?? undefined,
     enabled: available && enabled,
     staleTime: 10 * 60_000,
+  });
+}
+
+// Match Android's Semaphore(4) so browsing the category grid never bursts SoundCloud.
+const MAX_CONCURRENT_ARTWORK = 4;
+let activeArtworkRequests = 0;
+const artworkWaiters: Array<() => void> = [];
+
+async function withArtworkLimit<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeArtworkRequests >= MAX_CONCURRENT_ARTWORK) {
+    await new Promise<void>((resolve) => artworkWaiters.push(resolve));
+  }
+  activeArtworkRequests += 1;
+  try {
+    return await fn();
+  } finally {
+    activeArtworkRequests -= 1;
+    const next = artworkWaiters.shift();
+    if (next) next();
+  }
+}
+
+function findCachedSoundCloudChartArtwork(kind: 'top' | 'trending', genre: string): string | null {
+  const cachedCharts = queryClient.getQueriesData<{ tracks: Array<{ artworkUrl: string | null }> }>({
+    queryKey: ['soundcloud', 'charts', kind, genre],
+  });
+  for (const [, data] of cachedCharts) {
+    const art = data?.tracks?.find((t) => Boolean(t.artworkUrl))?.artworkUrl;
+    if (art) return art;
+  }
+  const cachedInfinite = queryClient.getQueriesData<{ pages: Array<{ tracks: Array<{ artworkUrl: string | null }> }> }>({
+    queryKey: ['soundcloud', 'charts', 'infinite', kind, genre],
+  });
+  for (const [, data] of cachedInfinite) {
+    for (const page of data?.pages ?? []) {
+      const art = page.tracks?.find((t) => Boolean(t.artworkUrl))?.artworkUrl;
+      if (art) return art;
+    }
+  }
+  return null;
+}
+
+export function soundCloudGenreArtworkQuery(kind: 'top' | 'trending', genre: string) {
+  return queryOptions({
+    queryKey: soundCloudKeys.genreArtwork(kind, genre),
+    queryFn: async () => {
+      const cached = findCachedSoundCloudChartArtwork(kind, genre);
+      if (cached) return cached;
+      return withArtworkLimit(async () => {
+        const res = await fetchSoundCloudCharts(kind, genre, 5, 0);
+        return res.tracks.find((t) => Boolean(t.artworkUrl))?.artworkUrl ?? null;
+      });
+    },
+    staleTime: 30 * 60_000,
+    gcTime: 60 * 60_000,
+    retry: 1,
   });
 }
 

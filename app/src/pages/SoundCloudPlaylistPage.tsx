@@ -11,7 +11,8 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Dialog, DialogButton, dialogField } from '@/components/Dialog';
@@ -20,7 +21,9 @@ import { Artwork } from '@/components/music/Artwork';
 import { DetailHeader, detailButton } from '@/components/music/DetailHeader';
 import { formatDuration } from '@/components/music/links';
 import { playList, shuffleList } from '@/components/music/play';
+import { PageHeader } from '@/components/PageHeader';
 import { EmptyState, LoadError, LoadMoreFooter, NeedsExtension } from '@/components/music/States';
+import { SoundCloudAccountBanner } from '@/components/music/SoundCloudAccountBanner';
 import { TrackList } from '@/components/music/TrackList';
 import type { HeaderInfo, Track } from '@/data/music/types';
 import { soundCloudTrackIdOf, soundCloudTrackToTrack } from '@/data/soundcloud/api';
@@ -63,14 +66,22 @@ function RenamePlaylistDialog({
   const submit = () => {
     const trimmed = title.trim();
     if (!trimmed || rename.isPending) return;
+    const nextDescription = description.trim();
+    const prevDescription = initialDescription.trim();
     rename.mutate(
-      { playlistId, title: trimmed, description: description.trim() || undefined, sharing },
+      {
+        playlistId,
+        title: trimmed,
+        ...(nextDescription !== prevDescription ? { description: nextDescription } : {}),
+        sharing,
+      },
       {
         onSuccess: () => {
           toast('Playlist updated');
           onClose();
         },
-        onError: () => toast('Couldn’t update playlist'),
+        onError: (err) =>
+          toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update playlist'),
       },
     );
   };
@@ -172,7 +183,8 @@ function AddSoundCloudTracksDialog({
           toast(`Added ${selectedIds.length} ${selectedIds.length === 1 ? 'track' : 'tracks'} to “${playlistTitle}”`);
           onClose();
         },
-        onError: () => toast('Couldn’t add tracks'),
+        onError: (err) =>
+          toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t add tracks'),
       },
     );
   };
@@ -216,6 +228,12 @@ function AddSoundCloudTracksDialog({
             </p>
           ) : search.isPending ? (
             <p className="py-8 text-center type-callout text-secondary">Searching SoundCloud…</p>
+          ) : search.isError ? (
+            <p className="py-8 text-center type-callout text-red">
+              {search.error instanceof Error && search.error.message.trim()
+                ? search.error.message
+                : 'Couldn’t search SoundCloud tracks.'}
+            </p>
           ) : results.length === 0 ? (
             <p className="py-8 text-center type-callout text-secondary">No tracks found.</p>
           ) : (
@@ -262,6 +280,9 @@ function AddSoundCloudTracksDialog({
   );
 }
 
+const REORDER_ROW_HEIGHT = 54;
+const REORDER_VIRTUALIZE_FROM = 80;
+
 function ReorderTracksEditor({
   tracks,
   saving,
@@ -276,10 +297,26 @@ function ReorderTracksEditor({
   const [items, setItems] = useState<Track[]>(tracks);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [overIndex, setOverIndex] = useState<number | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
 
   useEffect(() => {
     setItems(tracks);
   }, [tracks]);
+
+  useEffect(() => {
+    setScrollElement(document.getElementById('scrollable-page'));
+  }, []);
+
+  const virtual = items.length >= REORDER_VIRTUALIZE_FROM;
+  const virtualizer = useVirtualizer({
+    count: virtual ? items.length : 0,
+    getScrollElement: () => scrollElement,
+    estimateSize: () => REORDER_ROW_HEIGHT,
+    overscan: 10,
+    getItemKey: (idx) => items[idx]?.videoId ?? idx,
+    scrollMargin: listRef.current?.offsetTop ?? 0,
+  });
 
   const move = (from: number, to: number) => {
     if (from === to || to < 0 || to >= items.length) return;
@@ -296,6 +333,67 @@ function ReorderTracksEditor({
     const ids = items.map((t) => soundCloudTrackIdOf(t.videoId)).filter((id): id is string => Boolean(id));
     onSave(ids);
   };
+
+  const renderRow = (track: Track, idx: number, style?: React.CSSProperties) => (
+    <li
+      key={track.videoId}
+      style={style}
+      draggable
+      onDragStart={() => setDragIndex(idx)}
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (overIndex !== idx) setOverIndex(idx);
+      }}
+      onDragLeave={() => {
+        if (overIndex === idx) setOverIndex(null);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        if (dragIndex !== null && dragIndex !== idx) move(dragIndex, idx);
+        setDragIndex(null);
+        setOverIndex(null);
+      }}
+      onDragEnd={() => {
+        setDragIndex(null);
+        setOverIndex(null);
+      }}
+      data-dragging={dragIndex === idx || undefined}
+      data-over={(overIndex === idx && dragIndex !== idx) || undefined}
+      className="flex h-[54px] cursor-grab items-center gap-3 rounded-[10px] border-t border-divider px-2.5 transition-colors first:border-t-0 hover:bg-tracklist-hover active:cursor-grabbing data-dragging:opacity-45 data-over:border-t-2 data-over:border-t-key"
+    >
+      <GripVertical size={16} className="shrink-0 text-tertiary" aria-hidden="true" />
+      <span className="w-6 shrink-0 text-right type-callout tabular-nums text-secondary">{idx + 1}</span>
+      <div className="size-10 shrink-0 overflow-hidden rounded-[6px]">
+        <Artwork src={track.thumbnail} displayWidth={80} aspect={1} />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="truncate type-body text-primary">{track.title}</div>
+        <div className="truncate type-callout text-secondary">
+          {track.artists.map((a) => a.name).join(', ')}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          aria-label={`Move ${track.title} up`}
+          disabled={idx === 0 || saving}
+          onClick={() => move(idx, idx - 1)}
+          className="grid size-7 place-items-center rounded-full text-secondary hover:bg-quinary hover:text-primary disabled:opacity-30"
+        >
+          <ArrowUp size={15} />
+        </button>
+        <button
+          type="button"
+          aria-label={`Move ${track.title} down`}
+          disabled={idx === items.length - 1 || saving}
+          onClick={() => move(idx, idx + 1)}
+          className="grid size-7 place-items-center rounded-full text-secondary hover:bg-quinary hover:text-primary disabled:opacity-30"
+        >
+          <ArrowDown size={15} />
+        </button>
+      </div>
+    </li>
+  );
 
   return (
     <section className="mx-(--body-gutter) mt-2 mb-10" aria-label="Reorder playlist tracks">
@@ -322,67 +420,26 @@ function ReorderTracksEditor({
           </button>
         </div>
       </div>
-      <ul className="flex flex-col">
-        {items.map((track, idx) => (
-          <li
-            key={track.videoId}
-            draggable
-            onDragStart={() => setDragIndex(idx)}
-            onDragOver={(e) => {
-              e.preventDefault();
-              if (overIndex !== idx) setOverIndex(idx);
-            }}
-            onDragLeave={() => {
-              if (overIndex === idx) setOverIndex(null);
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              if (dragIndex !== null && dragIndex !== idx) move(dragIndex, idx);
-              setDragIndex(null);
-              setOverIndex(null);
-            }}
-            onDragEnd={() => {
-              setDragIndex(null);
-              setOverIndex(null);
-            }}
-            data-dragging={dragIndex === idx || undefined}
-            data-over={overIndex === idx && dragIndex !== idx || undefined}
-            className="flex h-[54px] cursor-grab items-center gap-3 rounded-[10px] border-t border-divider px-2.5 transition-colors first:border-t-0 hover:bg-tracklist-hover active:cursor-grabbing data-dragging:opacity-45 data-over:border-t-2 data-over:border-t-key"
-          >
-            <GripVertical size={16} className="shrink-0 text-tertiary" aria-hidden="true" />
-            <span className="w-6 shrink-0 text-right type-callout tabular-nums text-secondary">{idx + 1}</span>
-            <div className="size-10 shrink-0 overflow-hidden rounded-[6px]">
-              <Artwork src={track.thumbnail} displayWidth={80} aspect={1} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="truncate type-body text-primary">{track.title}</div>
-              <div className="truncate type-callout text-secondary">
-                {track.artists.map((a) => a.name).join(', ')}
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                aria-label={`Move ${track.title} up`}
-                disabled={idx === 0 || saving}
-                onClick={() => move(idx, idx - 1)}
-                className="grid size-7 place-items-center rounded-full text-secondary hover:bg-quinary hover:text-primary disabled:opacity-30"
-              >
-                <ArrowUp size={15} />
-              </button>
-              <button
-                type="button"
-                aria-label={`Move ${track.title} down`}
-                disabled={idx === items.length - 1 || saving}
-                onClick={() => move(idx, idx + 1)}
-                className="grid size-7 place-items-center rounded-full text-secondary hover:bg-quinary hover:text-primary disabled:opacity-30"
-              >
-                <ArrowDown size={15} />
-              </button>
-            </div>
-          </li>
-        ))}
-      </ul>
+      {virtual ? (
+        <ul
+          ref={listRef}
+          style={{ height: virtualizer.getTotalSize(), position: 'relative' }}
+        >
+          {virtualizer.getVirtualItems().map((vItem) =>
+            renderRow(items[vItem.index]!, vItem.index, {
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              transform: `translate3d(0, ${vItem.start - virtualizer.options.scrollMargin}px, 0)`,
+            }),
+          )}
+        </ul>
+      ) : (
+        <ul ref={listRef} className="flex flex-col">
+          {items.map((track, idx) => renderRow(track, idx))}
+        </ul>
+      )}
     </section>
   );
 }
@@ -462,6 +519,27 @@ export default function SoundCloudPlaylistPage() {
   }, [sortedTracks, searchQuery]);
 
   if (extension.state === 'missing') return <NeedsExtension what="SoundCloud" />;
+  if (isLikes) {
+    if (auth.state === 'checking') return <PlaylistSkeleton />;
+    if (auth.state === 'unavailable') {
+      return (
+        <EmptyState
+          title="Update the extension"
+          detail="This version of the BitChord extension doesn’t include SoundCloud yet."
+        />
+      );
+    }
+    if (!scSignedIn) {
+      return (
+        <>
+          <PageHeader title="Liked Tracks" back fallback="/soundcloud" />
+          <div className="mt-4">
+            <SoundCloudAccountBanner showLikedLink={false} />
+          </div>
+        </>
+      );
+    }
+  }
   const activeIsError = isLikes ? likesQuery.isError && !likesQuery.data : playlist.isError;
   const activeError = isLikes ? likesQuery.error : playlist.error;
   const activeRefetch = isLikes ? likesQuery.refetch : playlist.refetch;
@@ -514,7 +592,10 @@ export default function SoundCloudPlaylistPage() {
           onClick={() =>
             setRepost.mutate(
               { playlistId: data.id, reposted: !reposted },
-              { onError: () => toast('Couldn’t update SoundCloud reposts') },
+              {
+                onError: (err) =>
+                  toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update SoundCloud reposts'),
+              },
             )
           }
         >
@@ -616,7 +697,8 @@ export default function SoundCloudPlaylistPage() {
                   toast('Playlist order saved');
                   setReordering(false);
                 },
-                onError: () => toast('Couldn’t save playlist order'),
+                onError: (err) =>
+                  toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t save playlist order'),
               },
             );
           }}
@@ -671,7 +753,8 @@ export default function SoundCloudPlaylistPage() {
                   toast('Playlist deleted');
                   navigate('/library/playlists', { replace: true });
                 },
-                onError: () => toast('Couldn’t delete playlist'),
+                onError: (err) =>
+                  toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t delete playlist'),
               },
             );
           }}

@@ -36,6 +36,7 @@ import { useSoundCloudAvailable } from '@/extension/useSoundCloudAuth';
 import { ShelfSkeleton } from '@/skeletons/ShelfSkeleton';
 import { useEffectiveCatalogSource } from '@/state/catalog';
 import { usePlayer } from '@/state/player';
+import { toast } from '@/state/toast';
 import { seeAllGrid, seeAllTracks } from './pageStyles';
 
 const KIND_LABEL: Record<MusicItem['kind'], string> = {
@@ -369,6 +370,8 @@ function SoundCloudResults({ query }: { query: string }) {
         setRawOffset(currentOffset + received.length);
         if (received.length < pageSize || merged.length === users.length) setExhausted(true);
       }
+    } catch (err) {
+      toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t load more results');
     } finally {
       setLoadingMore(false);
     }

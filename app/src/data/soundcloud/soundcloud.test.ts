@@ -30,6 +30,7 @@ import {
   soundCloudUserToMusicItem,
 } from './api';
 import { findSoundCloudGenreSpec, soundCloudCategoryGroups } from './catalog';
+import { soundCloudGenreArtworkQuery, soundCloudKeys } from './queries';
 
 const SAMPLE_TRACK: SoundCloudTrack = {
   id: '2054032840',
@@ -400,5 +401,38 @@ describe('SoundCloud mappers, genres, and routes', () => {
     expect(formatSoundCloudLicense('cc-by-nc-sa')).toBe('Creative Commons BY-NC-SA');
     expect(formatSoundCloudLicense('cc0')).toBe('Public Domain (CC0)');
     expect(formatSoundCloudLicense(null)).toBeNull();
+  });
+
+  it('resolves SoundCloud genre artwork from cache or limited chart fetch', async () => {
+    const mockBridgeCall = vi.fn();
+    installMockBridge(mockBridgeCall);
+    queryClient.removeQueries({ queryKey: ['soundcloud', 'charts'] });
+    queryClient.removeQueries({ queryKey: ['soundcloud', 'genreArtwork'] });
+
+    // Cached chart data avoids an extra bridge request.
+    queryClient.setQueryData(soundCloudKeys.charts('top', 'soundcloud:genres:electronic', 24), {
+      tracks: [{ ...SAMPLE_TRACK, artworkUrl: null }, SAMPLE_TRACK],
+      nextOffset: null,
+    });
+    const fromCache = await queryClient.fetchQuery(
+      soundCloudGenreArtworkQuery('top', 'soundcloud:genres:electronic'),
+    );
+    expect(fromCache).toBe(SAMPLE_TRACK.artworkUrl);
+    expect(mockBridgeCall).not.toHaveBeenCalled();
+
+    // Uncached genre fetches a small chart page and returns the first non-null artwork.
+    mockBridgeCall.mockResolvedValueOnce({
+      tracks: [{ ...SAMPLE_TRACK, id: '500', artworkUrl: null }, { ...SAMPLE_TRACK, id: '501', artworkUrl: 'https://i1.sndcdn.com/artworks-501-large.jpg' }],
+      nextOffset: null,
+    });
+    const fromApi = await queryClient.fetchQuery(
+      soundCloudGenreArtworkQuery('top', 'soundcloud:genres:techno'),
+    );
+    expect(fromApi).toBe('https://i1.sndcdn.com/artworks-501-large.jpg');
+    expect(mockBridgeCall).toHaveBeenCalledWith(
+      'soundcloud.charts',
+      { kind: 'top', genre: 'soundcloud:genres:techno', limit: 5, offset: 0 },
+      { timeoutMs: 25_000 },
+    );
   });
 });

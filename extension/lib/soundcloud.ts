@@ -34,6 +34,41 @@ export class SoundCloudAuthError extends Error {
   }
 }
 
+export class SoundCloudChallengeError extends Error {
+  readonly challengeUrl: string;
+
+  constructor(message: string, challengeUrl: string) {
+    super(message);
+    this.name = 'SoundCloudChallengeError';
+    this.challengeUrl = challengeUrl;
+  }
+}
+
+export interface WebRequestInput {
+  method: 'GET' | 'PUT' | 'POST' | 'DELETE';
+  url: string;
+  headers: Record<string, string>;
+  body?: string;
+}
+
+export interface WebRequestResponse {
+  status: number;
+  body: string;
+}
+
+export type WebRequestExecutor = (request: WebRequestInput) => Promise<WebRequestResponse | null>;
+
+let webRequestExecutor: WebRequestExecutor | null = null;
+
+/**
+ * Registers an optional browser-page executor (used by the desktop app) so
+ * authenticated write requests run inside a real `https://soundcloud.com/`
+ * window with genuine browser headers and cookies.
+ */
+export function setWebRequestExecutor(executor: WebRequestExecutor | null): void {
+  webRequestExecutor = executor;
+}
+
 interface RawUser {
   id?: number | string;
   username?: string;
@@ -324,6 +359,27 @@ function isSystemPlaylistId(playlistId: string): boolean {
   return playlistId.startsWith('soundcloud:system-playlists:') || playlistId.includes(':system-playlists:');
 }
 
+function firstRawTrackArtwork(rawTracks: RawTrack[] | undefined): string | null {
+  for (const t of rawTracks ?? []) {
+    const art = upgradeArtwork(t.artwork_url);
+    if (art) return art;
+  }
+  return null;
+}
+
+function playlistArtwork(
+  raw: RawPlaylist | undefined | null,
+  hydratedTracks?: SoundCloudTrack[],
+): string | null {
+  return (
+    upgradeArtwork(raw?.artwork_url) ??
+    upgradeArtwork(raw?.calculated_artwork_url) ??
+    hydratedTracks?.find((t) => t.artworkUrl)?.artworkUrl ??
+    firstRawTrackArtwork(raw?.tracks) ??
+    upgradeArtwork(raw?.user?.avatar_url)
+  );
+}
+
 function mapPlaylist(raw: RawPlaylist | undefined | null, includeTracks = false): SoundCloudPlaylist | null {
   const id = raw?.id ?? raw?.urn;
   const title = (raw?.title ?? raw?.short_title ?? '').trim();
@@ -331,7 +387,6 @@ function mapPlaylist(raw: RawPlaylist | undefined | null, includeTracks = false)
   const tracks = includeTracks
     ? (raw?.tracks ?? []).map(mapTrack).filter((t): t is SoundCloudTrack => t !== null)
     : undefined;
-  const firstArtwork = tracks?.find((t) => t.artworkUrl)?.artworkUrl ?? null;
   const sharing = raw?.sharing === 'private' ? 'private' : raw?.sharing === 'public' ? 'public' : null;
   const isSystem = raw?.kind === 'system-playlist' || isSystemPlaylistId(String(id));
   return {
@@ -339,11 +394,7 @@ function mapPlaylist(raw: RawPlaylist | undefined | null, includeTracks = false)
     title,
     owner: raw?.user?.username?.trim() || raw?.user?.permalink?.trim() || (isSystem ? 'SoundCloud' : null),
     ownerId: raw?.user?.id != null ? String(raw.user.id) : null,
-    artworkUrl:
-      upgradeArtwork(raw?.artwork_url) ??
-      upgradeArtwork(raw?.calculated_artwork_url) ??
-      firstArtwork ??
-      upgradeArtwork(raw?.user?.avatar_url),
+    artworkUrl: playlistArtwork(raw, tracks),
     trackCount: typeof raw?.track_count === 'number' ? raw.track_count : (tracks?.length ?? raw?.tracks?.length ?? 0),
     permalinkUrl: raw?.permalink_url ?? null,
     isAlbum: raw?.is_album === true,
@@ -498,6 +549,21 @@ function isDataDomeBlock(status: number, rawBody: string): boolean {
   return lower.includes('captcha-delivery') || lower.includes('datadome') || lower.includes('x-dd-');
 }
 
+export function extractDataDomeChallengeUrl(status: number, rawBody: string): string | null {
+  if (!isDataDomeBlock(status, rawBody)) return null;
+  try {
+    const parsed = JSON.parse(rawBody) as { url?: unknown };
+    const candidate = typeof parsed.url === 'string' ? parsed.url.trim() : '';
+    if (!candidate) return null;
+    const u = new URL(candidate);
+    if (u.protocol !== 'https:') return null;
+    if (!/(^|\.)(captcha-delivery\.com|datadome\.co)$/i.test(u.hostname)) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
 function parseApiErrorMessage(status: number, rawBody: string): string {
   const body = rawBody.trim();
   if (body) {
@@ -538,6 +604,7 @@ async function apiRequest<T>(
   withAuth = false,
   body?: unknown,
   formParams?: Record<string, string>,
+  preferWebSession = true,
 ): Promise<T> {
   await installSoundCloudFetchRule();
   let token: string | null = null;
@@ -575,34 +642,52 @@ async function apiRequest<T>(
       requestBody = JSON.stringify(body);
     }
 
-    const res = await fetch(url.toString(), {
-      method,
-      credentials: method !== 'GET' && withAuth && token ? 'include' : 'omit',
-      headers,
-      ...(requestBody !== undefined ? { body: requestBody } : {}),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    let status: number;
+    let text: string;
+    const bridgeResult =
+      preferWebSession && method !== 'GET' && withAuth && token && webRequestExecutor
+        ? await webRequestExecutor({ method, url: url.toString(), headers, body: requestBody }).catch(() => null)
+        : null;
 
-    if ((res.status === 401 || res.status === 403) && attempt === 0) {
-      if (res.status === 403) {
-        const preview = await res.clone().text().catch(() => '');
-        if (isDataDomeBlock(res.status, preview)) {
-          throw new Error(parseApiErrorMessage(res.status, preview));
-        }
+    if (bridgeResult) {
+      status = bridgeResult.status;
+      text = bridgeResult.body;
+    } else {
+      const res = await fetch(url.toString(), {
+        method,
+        credentials: method !== 'GET' && withAuth && token ? 'include' : 'omit',
+        headers,
+        ...(requestBody !== undefined ? { body: requestBody } : {}),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      status = res.status;
+      text = status === 204 ? '' : await res.text().catch(() => '');
+    }
+
+    if ((status === 401 || status === 403) && attempt === 0) {
+      if (status === 403 && isDataDomeBlock(status, text)) {
+        const challengeUrl = extractDataDomeChallengeUrl(status, text);
+        const msg = challengeUrl
+          ? 'SoundCloud verification required — complete the check in the verification window'
+          : parseApiErrorMessage(status, text);
+        if (challengeUrl) throw new SoundCloudChallengeError(msg, challengeUrl);
+        throw new Error(msg);
       }
-      lastAuthStatus = res.status;
+      lastAuthStatus = status;
       continue;
     }
-    if (!res.ok) {
-      if (res.status === 401 && token) {
+    if (status < 200 || status >= 300) {
+      if (status === 401 && token) {
         throw new SoundCloudAuthError('SoundCloud session expired');
       }
-      const errText = await res.text().catch(() => '');
-      throw new Error(parseApiErrorMessage(res.status, errText));
+      const challengeUrl = extractDataDomeChallengeUrl(status, text);
+      const msg = challengeUrl
+        ? 'SoundCloud verification required — complete the check in the verification window'
+        : parseApiErrorMessage(status, text);
+      if (challengeUrl) throw new SoundCloudChallengeError(msg, challengeUrl);
+      throw new Error(msg);
     }
-    if (res.status === 204) return undefined as T;
-    const text = await res.text();
-    if (!text.trim()) return undefined as T;
+    if (status === 204 || !text.trim()) return undefined as T;
     return JSON.parse(text) as T;
   }
   throw new Error('SoundCloud API rejected the request');
@@ -941,7 +1026,7 @@ export async function playlist(
   if (!mapped) throw new Error('Playlist not found');
   return {
     ...mapped,
-    artworkUrl: mapped.artworkUrl ?? tracks.find((t) => t.artworkUrl)?.artworkUrl ?? null,
+    artworkUrl: playlistArtwork(raw, tracks),
     trackCount: mapped.trackCount || tracks.length,
     tracks,
   };
@@ -1051,7 +1136,17 @@ export async function resolve(targetUrl: string): Promise<SoundCloudResolved | n
     const pl = raw as RawPlaylist;
     const tracks = await hydrateTracks(pl.tracks ?? []);
     const mapped = mapPlaylist(pl, false);
-    return mapped ? { kind: 'playlist', playlist: { ...mapped, tracks, trackCount: mapped.trackCount || tracks.length } } : null;
+    return mapped
+      ? {
+          kind: 'playlist',
+          playlist: {
+            ...mapped,
+            artworkUrl: playlistArtwork(pl, tracks),
+            tracks,
+            trackCount: mapped.trackCount || tracks.length,
+          },
+        }
+      : null;
   }
   if (kind === 'user') {
     const mapped = mapUser(raw as RawUser);
@@ -1063,13 +1158,19 @@ export async function resolve(targetUrl: string): Promise<SoundCloudResolved | n
 export async function playlists(): Promise<SoundCloudPlaylist[]> {
   const auth = await authState();
   if (!auth.signedIn || !auth.user) throw new SoundCloudAuthError('Not signed in to SoundCloud');
-  const [libraryRes, userPlaylistsRes] = await Promise.all([
-    apiGet<{ collection?: { playlist?: RawPlaylist; system_playlist?: RawPlaylist }[] }>(
+  const [libraryItems, userPlaylists] = await Promise.all([
+    fetchPaged<{ playlist?: RawPlaylist; system_playlist?: RawPlaylist }>(
       '/me/library/all',
-      { limit: 50 },
+      { limit: 200 },
       true,
-    ).catch(() => ({ collection: [] })),
-    apiGet<{ collection?: RawPlaylist[] }>(`/users/${encodeURIComponent(auth.user.id)}/playlists`, { limit: 50 }, true).catch(() => ({ collection: [] })),
+      5,
+    ).catch(() => [] as { playlist?: RawPlaylist; system_playlist?: RawPlaylist }[]),
+    fetchPaged<RawPlaylist>(
+      `/users/${encodeURIComponent(auth.user.id)}/playlists`,
+      { limit: 200 },
+      true,
+      5,
+    ).catch(() => [] as RawPlaylist[]),
   ]);
 
   const seen = new Set<string>();
@@ -1085,14 +1186,42 @@ export async function playlists(): Promise<SoundCloudPlaylist[]> {
       isAlbum: false,
     },
   ];
+  const firstTrackIdByPlaylist = new Map<string, string>();
   for (const item of [
-    ...(userPlaylistsRes.collection ?? []),
-    ...(libraryRes.collection ?? []).map((x) => x.playlist ?? x.system_playlist),
+    ...userPlaylists,
+    ...libraryItems.map((x) => x.playlist ?? x.system_playlist),
   ]) {
     const mapped = mapPlaylist(item, false);
     if (!mapped || seen.has(mapped.id)) continue;
     seen.add(mapped.id);
+    const hasOwnArtwork = Boolean(
+      upgradeArtwork(item?.artwork_url) ||
+        upgradeArtwork(item?.calculated_artwork_url) ||
+        firstRawTrackArtwork(item?.tracks),
+    );
+    if (!hasOwnArtwork && item?.tracks?.length) {
+      const firstId = item.tracks.find((t) => t.id != null)?.id;
+      if (firstId != null) firstTrackIdByPlaylist.set(mapped.id, String(firstId));
+    }
     out.push(mapped);
+  }
+  const coverTrackIds = [...new Set(firstTrackIdByPlaylist.values())];
+  if (coverTrackIds.length > 0) {
+    const coverByTrackId = new Map<string, string>();
+    for (let i = 0; i < coverTrackIds.length; i += 50) {
+      const batch = coverTrackIds.slice(i, i + 50);
+      const list = await apiGet<RawTrack[]>('/tracks', { ids: batch.join(',') }, true).catch(() => [] as RawTrack[]);
+      for (const rawTrack of list) {
+        const art = upgradeArtwork(rawTrack.artwork_url) ?? upgradeArtwork(rawTrack.user?.avatar_url);
+        if (rawTrack.id != null && art) coverByTrackId.set(String(rawTrack.id), art);
+      }
+    }
+    for (let i = 0; i < out.length; i++) {
+      const pl = out[i]!;
+      const coverId = firstTrackIdByPlaylist.get(pl.id);
+      const art = coverId ? coverByTrackId.get(coverId) : undefined;
+      if (art) out[i] = { ...pl, artworkUrl: art };
+    }
   }
   return out;
 }
@@ -1153,11 +1282,11 @@ export async function libraryState(refresh = false): Promise<SoundCloudLibrarySt
     return cachedLibraryState.value;
   }
 
-  const fetchIds = async (path: string, limit = 5000): Promise<string[]> => {
+  const fetchIds = async (path: string, limit = 200): Promise<string[]> => {
     const out: string[] = [];
     const seenHrefs = new Set<string>();
     let nextUrl: string | null = path;
-    for (let page = 0; page < 10 && nextUrl; page++) {
+    for (let page = 0; page < 25 && nextUrl; page++) {
       const res: { collection?: (string | number)[]; next_href?: string | null } = await apiGet<{
         collection?: (string | number)[];
         next_href?: string | null;
@@ -1355,7 +1484,7 @@ export async function recordPlay(trackId: string, contextUrn?: string | null): P
   };
   const trimmedContext = contextUrn?.trim();
   if (trimmedContext) body.context_urn = trimmedContext;
-  await apiRequest('POST', '/me/play-history', {}, true, body);
+  await apiRequest('POST', '/me/play-history', {}, true, body, undefined, false);
   return { ok: true };
 }
 
@@ -1666,6 +1795,10 @@ export async function postComment(
   };
 }
 
+function isNotFoundError(err: unknown): boolean {
+  return err instanceof Error && err.message.startsWith('SoundCloud API HTTP 404');
+}
+
 export async function setTrackLike(trackId: string, liked: boolean): Promise<{ ok: boolean }> {
   const me = await requireAuthUser();
   try {
@@ -1677,7 +1810,7 @@ export async function setTrackLike(trackId: string, liked: boolean): Promise<{ o
     );
   } catch (err) {
     // Unliking a track that is already absent from likes returns 404 {}.
-    if (!liked && err instanceof Error && err.message.startsWith('SoundCloud API HTTP 404')) {
+    if (!liked && isNotFoundError(err)) {
       invalidateLibraryCache();
       return { ok: true };
     }
@@ -1689,12 +1822,20 @@ export async function setTrackLike(trackId: string, liked: boolean): Promise<{ o
 
 export async function setTrackRepost(trackId: string, reposted: boolean): Promise<{ ok: boolean }> {
   await requireAuthUser();
-  await apiRequest(
-    reposted ? 'PUT' : 'DELETE',
-    `/me/track_reposts/${encodeURIComponent(trackId)}`,
-    {},
-    true,
-  );
+  try {
+    await apiRequest(
+      reposted ? 'PUT' : 'DELETE',
+      `/me/track_reposts/${encodeURIComponent(trackId)}`,
+      {},
+      true,
+    );
+  } catch (err) {
+    if (!reposted && isNotFoundError(err)) {
+      invalidateLibraryCache();
+      return { ok: true };
+    }
+    throw err;
+  }
   invalidateLibraryCache();
   return { ok: true };
 }
@@ -1704,19 +1845,35 @@ export async function setPlaylistLike(playlistId: string, liked: boolean): Promi
   const path = isSystemPlaylistId(playlistId)
     ? `/users/${encodeURIComponent(me.id)}/system_playlist_likes/${encodeURIComponent(playlistId)}`
     : `/users/${encodeURIComponent(me.id)}/playlist_likes/${encodeURIComponent(playlistId)}`;
-  await apiRequest(liked ? 'PUT' : 'DELETE', path, {}, true);
+  try {
+    await apiRequest(liked ? 'PUT' : 'DELETE', path, {}, true);
+  } catch (err) {
+    if (!liked && isNotFoundError(err)) {
+      invalidateLibraryCache();
+      return { ok: true };
+    }
+    throw err;
+  }
   invalidateLibraryCache();
   return { ok: true };
 }
 
 export async function setPlaylistRepost(playlistId: string, reposted: boolean): Promise<{ ok: boolean }> {
   await requireAuthUser();
-  await apiRequest(
-    reposted ? 'PUT' : 'DELETE',
-    `/me/playlist_reposts/${encodeURIComponent(playlistId)}`,
-    {},
-    true,
-  );
+  try {
+    await apiRequest(
+      reposted ? 'PUT' : 'DELETE',
+      `/me/playlist_reposts/${encodeURIComponent(playlistId)}`,
+      {},
+      true,
+    );
+  } catch (err) {
+    if (!reposted && isNotFoundError(err)) {
+      invalidateLibraryCache();
+      return { ok: true };
+    }
+    throw err;
+  }
   invalidateLibraryCache();
   return { ok: true };
 }
@@ -1759,12 +1916,20 @@ export function computeFollowSignature(
 export async function setFollow(userId: string, follow: boolean): Promise<{ ok: boolean }> {
   const me = await requireAuthUser();
   const ua = requestUserAgent();
-  await apiRequest(
-    follow ? 'PUT' : 'DELETE',
-    `/me/followings/${encodeURIComponent(userId)}`,
-    follow ? (clientId) => ({ signature: computeFollowSignature(me.id, userId, clientId, ua) }) : {},
-    true,
-  );
+  try {
+    await apiRequest(
+      follow ? 'PUT' : 'DELETE',
+      `/me/followings/${encodeURIComponent(userId)}`,
+      follow ? (clientId) => ({ signature: computeFollowSignature(me.id, userId, clientId, ua) }) : {},
+      true,
+    );
+  } catch (err) {
+    if (!follow && isNotFoundError(err)) {
+      invalidateLibraryCache();
+      return { ok: true };
+    }
+    throw err;
+  }
   invalidateLibraryCache();
   return { ok: true };
 }
@@ -1847,7 +2012,7 @@ export async function updatePlaylistTracks(
   if (!mapped) throw new Error('Failed to update SoundCloud playlist');
   return {
     ...mapped,
-    artworkUrl: mapped.artworkUrl ?? tracks.find((t) => t.artworkUrl)?.artworkUrl ?? null,
+    artworkUrl: playlistArtwork(res, tracks),
     trackCount: tracks.length || mapped.trackCount,
     tracks,
   };
@@ -1874,6 +2039,14 @@ export async function renamePlaylist(
     },
   );
   invalidateLibraryCache();
+  const sparse =
+    !res?.sharing ||
+    (description !== undefined && res?.description === undefined) ||
+    !res?.user;
+  if (sparse) {
+    const fresh = await playlist(playlistId).catch(() => null);
+    if (fresh) return fresh;
+  }
   const mapped = mapPlaylist(res, false);
   if (!mapped) throw new Error('Failed to update SoundCloud playlist');
   return mapped;

@@ -41,7 +41,7 @@ import {
 } from '@/data/soundcloud/queries';
 import { desktop } from '@/desktop';
 import { useExtension } from '@/extension/useExtension';
-import { useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
+import { useSoundCloudAuth, useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
 import { useArtworkColor } from '@/lib/artworkColor';
 import { usePageTint } from '@/lib/usePageTint';
 import { SoundCloudCommentsPanel } from '@/shell/SoundCloudCommentsPanel';
@@ -111,7 +111,10 @@ function openExternalUrl(url: string): void {
 function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; trackId: string }) {
   const navigate = useNavigate();
   const hidePreviews = useAddons((s) => s.hideSoundCloudPreviews);
+  const scAuth = useSoundCloudAuth();
   const scSignedIn = useSoundCloudSignedIn();
+  const scMeId = scAuth.state === 'ready' ? scAuth.auth.user?.id ?? null : null;
+  const isOwnArtist = Boolean(scMeId && scTrack.artistId && scMeId === scTrack.artistId);
   const libraryState = useSoundCloudLibraryState();
   const setLike = useSetSoundCloudTrackLike();
   const setRepost = useSetSoundCloudTrackRepost();
@@ -304,7 +307,7 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                 <span>Play</span>
               </button>
 
-              {scSignedIn && (
+                {scSignedIn && (
                 <button
                   type="button"
                   aria-pressed={liked}
@@ -313,7 +316,10 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                   onClick={() =>
                     setLike.mutate(
                       { trackId: scTrack.id, liked: !liked },
-                      { onError: () => toast('Couldn’t update SoundCloud likes') },
+                      {
+                        onError: (err) =>
+                          toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update SoundCloud likes'),
+                      },
                     )
                   }
                   className={`${detailButton.circle} ${liked ? 'bg-[#ff5500]/22 text-[#ff6d26] ring-1 ring-[#ff5500]/45' : ''}`}
@@ -322,7 +328,7 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                 </button>
               )}
 
-              {scSignedIn && (
+                {scSignedIn && (
                 <button
                   type="button"
                   aria-pressed={reposted}
@@ -331,7 +337,10 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                   onClick={() =>
                     setRepost.mutate(
                       { trackId: scTrack.id, reposted: !reposted },
-                      { onError: () => toast('Couldn’t update SoundCloud reposts') },
+                      {
+                        onError: (err) =>
+                          toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update SoundCloud reposts'),
+                      },
                     )
                   }
                   className={`${detailButton.circle} ${reposted ? 'bg-[#ff5500]/22 text-[#ff6d26] ring-1 ring-[#ff5500]/45' : ''}`}
@@ -411,14 +420,17 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
               </PrefetchLink>
               {artistMeta && <p className="truncate type-caption-1 text-secondary">{artistMeta}</p>}
             </div>
-            {scSignedIn && (
+            {scSignedIn && !isOwnArtist && (
               <button
                 type="button"
                 disabled={setFollow.isPending}
                 onClick={() =>
                   setFollow.mutate(
                     { userId: scTrack.artistId!, following: !following },
-                    { onError: () => toast('Couldn’t update follow state') },
+                    {
+                      onError: (err) =>
+                        toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update follow state'),
+                    },
                   )
                 }
                 className={`rounded-pill px-4 py-1.5 type-callout font-semibold transition-colors ${
@@ -494,7 +506,7 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
         )}
 
         {/* Credits & Specifications */}
-        <div className={`grid gap-4 ${creditRows.length > 0 ? 'lg:grid-cols-2' : ''}`}>
+        <div className={`grid items-start gap-4 ${creditRows.length > 0 ? 'lg:grid-cols-2' : ''}`}>
           {creditRows.length > 0 && (
             <section className="rounded-[18px] border border-divider bg-quinary/40 p-5">
               <h2 className="mb-3 type-title-3 font-semibold text-primary">Credits</h2>
@@ -512,6 +524,7 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
           <SoundCloudCommentsPanel
             trackId={scTrack.id}
             compact
+            surface="theme"
             canSeek={isPlayingCurrent}
             onSeek={(sec) => seek(sec)}
           />

@@ -887,7 +887,8 @@ function SoundCloudTrackPlaylistGroup({
               { playlistId: removal.playlistId.slice(3), removeTrackId: scId },
               {
                 onSuccess: () => toast('Removed from playlist'),
-                onError: () => toast('Couldn’t remove it from the playlist'),
+                onError: (err) =>
+                  toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t remove it from the playlist'),
               },
             );
           }}
@@ -1011,7 +1012,8 @@ function TrackMenuItems({
                     { playlistId: removal.playlistId, videoId: track.videoId, setVideoId: removal.setVideoId },
                     {
                       onSuccess: () => toast('Removed from playlist'),
-                      onError: () => toast('Couldn’t remove it from the playlist'),
+                      onError: (err) =>
+                  toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t remove it from the playlist'),
                     },
                   );
                 }}

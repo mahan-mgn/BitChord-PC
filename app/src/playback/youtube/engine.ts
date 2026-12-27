@@ -1261,6 +1261,12 @@ export class YouTubeEngine {
       await timed(`${resolved.sourceName} load`, key, () =>
         player.load(proxied(resolved.url), startSec, mimeTypeFor(resolved.transport, resolved.format.codec)),
       );
+    } catch (error) {
+      if (generation !== this.generation) throw new SupersededError('Replaced by a newer load');
+      if (error instanceof shaka.util.Error && error.code === shaka.util.Error.Code.LOAD_INTERRUPTED) {
+        throw new SupersededError('Load interrupted');
+      }
+      throw error;
     } finally {
       this.audio.muted = false;
     }

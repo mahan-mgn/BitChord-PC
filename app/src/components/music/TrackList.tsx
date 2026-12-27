@@ -46,7 +46,7 @@ interface TrackListProps {
 
 const cell = 'flex h-full min-w-0 items-center';
 // 396 / 274 / 274 / 141 at 1440px (report §14).
-const playlistColumns = 'grid-cols-[minmax(0,36.5fr)_minmax(0,25.25fr)_minmax(0,25.25fr)_minmax(0,13fr)]';
+const playlistColumns = 'grid-cols-[minmax(0,36.5fr)_minmax(0,25.25fr)_minmax(0,25.25fr)_minmax(126px,13fr)]';
 // Artist and album: playlists only, and not below 768px.
 const secondary = `${cell} pe-2.5 max-md:hidden`;
 const tertiary = `${cell} pe-4 max-md:hidden`;
@@ -149,7 +149,7 @@ function Row({
       title={unavailable === 'matching' ? 'Looking for this on YouTube Music…' : unavailable === 'missing' ? 'Not found on YouTube Music' : undefined}
       onDoubleClick={onPlay}
     >
-      <div className={`${cell} gap-3`}>
+      <div className={`${cell} gap-3${variant === 'playlist' ? ' pe-3' : ''}`}>
         <div className={`relative grid shrink-0 place-items-center ${video ? 'w-[71px]' : 'w-10'}${variant === 'playlist' ? ' ms-[7px]' : ''}`}>
           {variant === 'playlist' ? (
             <>
@@ -226,7 +226,7 @@ function Row({
       <div className={`${cell} ${time[variant]} ${dimmed} gap-1`}>
         {scSignedIn && scId && (
           <div
-            className="flex items-center gap-0.5 me-1"
+            className="flex shrink-0 items-center gap-0.5 me-1"
             onDoubleClick={(e) => e.stopPropagation()}
           >
             <button
@@ -238,7 +238,7 @@ function Row({
                 e.stopPropagation();
                 onToggleScLike?.(scId, !scLiked);
               }}
-              className={`grid size-6 place-items-center rounded-full transition-opacity hover:bg-quinary ${
+              className={`grid size-6 shrink-0 place-items-center rounded-full transition-opacity hover:bg-quinary ${
                 scLiked
                   ? 'opacity-100 text-[#ff5500]'
                   : 'opacity-0 text-secondary hover:text-primary group-hover/row:opacity-100 group-focus-within/row:opacity-100'
@@ -255,7 +255,7 @@ function Row({
                 e.stopPropagation();
                 onToggleScRepost?.(scId, !scReposted);
               }}
-              className={`grid size-6 place-items-center rounded-full transition-opacity hover:bg-quinary ${
+              className={`grid size-6 shrink-0 place-items-center rounded-full transition-opacity hover:bg-quinary ${
                 scReposted
                   ? 'opacity-100 text-[#ff5500]'
                   : 'opacity-0 text-secondary hover:text-primary group-hover/row:opacity-100 group-focus-within/row:opacity-100'
@@ -266,7 +266,13 @@ function Row({
           </div>
         )}
         {/* The ⋯ button (TrackMenu) takes the time's place on hover, as Apple's rows do. */}
-        <span className={unavailable ? undefined : 'group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-open]]/row:invisible'}>
+        <span
+          className={
+            unavailable === 'missing'
+              ? 'shrink-0 whitespace-nowrap'
+              : `w-[46px] shrink-0 text-end tabular-nums ${unavailable ? '' : 'group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-open]]/row:invisible'}`
+          }
+        >
           {unavailable === 'missing' ? 'Not found' : formatDuration(track.durationSec)}
         </span>
         {!unavailable && (
@@ -284,7 +290,7 @@ function Row({
 function Header() {
   return (
     <div className={`grid h-8 items-center ${playlistColumns} type-callout-emphasized text-secondary max-md:hidden`} aria-hidden="true">
-      <div className={`${cell} gap-3 ps-[7px]`}>Song</div>
+      <div className={`${cell} gap-3 ps-[7px] pe-3`}>Song</div>
       <div className={secondary}>Artist</div>
       <div className={tertiary}>Album</div>
       <div className={`${cell} ${time.playlist}`}>Time</div>

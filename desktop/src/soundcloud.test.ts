@@ -7,10 +7,12 @@ import {
   computeFollowSignature,
   createPlaylist,
   downsampleWaveform,
+  extractDataDomeChallengeUrl,
   followers,
   invalidateSession,
   libraryState,
   playlist,
+  playlists,
   postComment,
   rankTranscoding,
   recordPlay,
@@ -23,6 +25,8 @@ import {
   setPlaylistRepost,
   setTrackLike,
   setTrackRepost,
+  setWebRequestExecutor,
+  SoundCloudChallengeError,
   stream,
   streamFeed,
   trackDetails,
@@ -70,6 +74,7 @@ describe('extension/lib/soundcloud', () => {
   });
 
   afterEach(() => {
+    setWebRequestExecutor(null);
     vi.restoreAllMocks();
     delete (globalThis as Record<string, unknown>).browser;
   });
@@ -170,8 +175,50 @@ describe('extension/lib/soundcloud', () => {
     });
 
     await expect(setTrackLike('555', false)).resolves.toEqual({ ok: true });
-    await expect(setTrackLike('555', true)).rejects.toThrow('SoundCloud blocked this action (HTTP 403)');
+    let caught: unknown;
+    try {
+      await setTrackLike('555', true);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(SoundCloudChallengeError);
+    expect((caught as SoundCloudChallengeError).message).toBe(
+      'SoundCloud verification required — complete the check in the verification window',
+    );
+    expect((caught as SoundCloudChallengeError).challengeUrl).toBe(
+      'https://geo.captcha-delivery.com/captcha/?initialCid=x',
+    );
     expect(putAttempts).toBe(1);
+    expect(
+      extractDataDomeChallengeUrl(403, JSON.stringify({ url: 'https://evil.example.com/captcha/' })),
+    ).toBeNull();
+    expect(
+      extractDataDomeChallengeUrl(403, JSON.stringify({ url: 'http://geo.captcha-delivery.com/captcha/' })),
+    ).toBeNull();
+  });
+
+  it('routes authenticated writes through webRequestExecutor while bypassing it for recordPlay', async () => {
+    const bridgedCalls: Array<{ method: string; pathname: string }> = [];
+    setWebRequestExecutor(async ({ method, url }) => {
+      bridgedCalls.push({ method, pathname: new URL(url).pathname });
+      return { status: 204, body: '' };
+    });
+
+    const fetchCalls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      fetchCalls.push(u.pathname);
+      if (u.pathname === '/me') {
+        return new Response(JSON.stringify({ id: 122170088, username: 'Mahan' }), { status: 200 });
+      }
+      return new Response(null, { status: 204 });
+    });
+
+    await setTrackLike('555', true);
+    await recordPlay('555');
+
+    expect(bridgedCalls).toEqual([{ method: 'PUT', pathname: '/users/122170088/track_likes/555' }]);
+    expect(fetchCalls).toContain('/me/play-history');
   });
 
   it('uses /me/track_reposts and /me/playlist_reposts for repost mutations with session credentials', async () => {
@@ -364,6 +411,10 @@ describe('extension/lib/soundcloud', () => {
     expect(requestedPaths).not.toContain('/me/followings/ids');
     expect(seenLimits.get('/me/track_reposts/ids')).toBe('200');
     expect(seenLimits.get('/me/playlist_reposts/ids')).toBe('200');
+    expect(seenLimits.get('/me/track_likes/ids')).toBe('200');
+    expect(seenLimits.get('/me/playlist_likes/ids')).toBe('200');
+    expect(seenLimits.get('/me/system_playlist_likes/urns')).toBe('200');
+    expect(seenLimits.get('/users/122170088/followings/ids')).toBe('200');
     expect(state.followingIds).toEqual(['969015769', '42']);
     expect(state.likedPlaylistIds).toEqual(['101', 'soundcloud:system-playlists:your-mix:1']);
     expect(state.repostedTrackIds).toEqual(['201']);
@@ -715,6 +766,102 @@ describe('extension/lib/soundcloud', () => {
     expect(updated.sharing).toBe('private');
     expect(updated.trackCount).toBe(2);
     expect(updated.tracks?.map((t) => t.id)).toEqual(['10', '20']);
+  });
+
+  it('refetches sparse renamePlaylist responses and treats DELETE 404 mutations as idempotent', async () => {
+    let getCount = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/me') {
+        return new Response(JSON.stringify({ id: 55, username: 'Me' }), { status: 200 });
+      }
+      if (u.pathname === '/playlists/702') {
+        if (init?.method === 'PUT') {
+          return new Response(JSON.stringify({ id: 702, title: 'Cleared Desc' }), { status: 200 });
+        }
+        getCount++;
+        return new Response(
+          JSON.stringify({
+            id: 702,
+            title: 'Cleared Desc',
+            description: '',
+            sharing: 'public',
+            user: { id: 55, username: 'Me' },
+            tracks: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (init?.method === 'DELETE') {
+        return new Response('{}', { status: 404 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const renamed = await renamePlaylist('702', 'Cleared Desc', '', 'public');
+    expect(getCount).toBe(1);
+    expect(renamed.description).toBeNull();
+    expect(renamed.sharing).toBe('public');
+    expect(renamed.owner).toBe('Me');
+
+    await expect(setTrackRepost('1', false)).resolves.toEqual({ ok: true });
+    await expect(setPlaylistLike('2', false)).resolves.toEqual({ ok: true });
+    await expect(setPlaylistRepost('3', false)).resolves.toEqual({ ok: true });
+    await expect(setFollow('4', false)).resolves.toEqual({ ok: true });
+  });
+
+  it('prefers first track artwork over user avatar in playlist() and batches covers in playlists()', async () => {
+    const requestedTracksIds: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/me') {
+        return new Response(JSON.stringify({ id: 55, username: 'Me', avatar_url: 'https://i1.sndcdn.com/avatars-me-large.jpg' }), { status: 200 });
+      }
+      if (u.pathname === '/playlists/800') {
+        return new Response(
+          JSON.stringify({
+            id: 800,
+            title: 'No Cover Playlist',
+            artwork_url: null,
+            user: { id: 55, username: 'Me', avatar_url: 'https://i1.sndcdn.com/avatars-me-large.jpg' },
+            tracks: [{ id: 901 }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.pathname === '/users/55/playlists') {
+        const isPage2 = u.searchParams.get('offset') === '200';
+        return new Response(
+          JSON.stringify({
+            collection: isPage2
+              ? [{ id: 802, title: 'Page 2 Empty', artwork_url: null, user: { id: 55, username: 'Me', avatar_url: 'https://i1.sndcdn.com/avatars-me-large.jpg' }, tracks: [] }]
+              : [{ id: 800, title: 'No Cover Playlist', artwork_url: null, user: { id: 55, username: 'Me', avatar_url: 'https://i1.sndcdn.com/avatars-me-large.jpg' }, tracks: [{ id: 901 }] }],
+            next_href: isPage2 ? null : 'https://api-v2.soundcloud.com/users/55/playlists?offset=200',
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.pathname === '/me/library/all') {
+        return new Response(JSON.stringify({ collection: [], next_href: null }), { status: 200 });
+      }
+      if (u.pathname === '/tracks') {
+        const ids = u.searchParams.get('ids') ?? '';
+        requestedTracksIds.push(ids);
+        return new Response(
+          JSON.stringify([{ id: 901, title: 'Track Cover', artwork_url: 'https://i1.sndcdn.com/artworks-901-large.jpg', user: { id: 10, username: 'Artist' } }]),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const full = await playlist('800');
+    expect(full.artworkUrl).toBe('https://i1.sndcdn.com/artworks-901-t500x500.jpg');
+
+    const list = await playlists();
+    expect(list.find((p) => p.id === '800')?.artworkUrl).toBe('https://i1.sndcdn.com/artworks-901-t500x500.jpg');
+    expect(list.find((p) => p.id === '802')?.artworkUrl).toBe('https://i1.sndcdn.com/avatars-me-t500x500.jpg');
+    expect(requestedTracksIds).toContain('901');
   });
 
   it('normalizes encoded/quoted oauth_token cookies and keeps session saved across 401/500 and cookie loss until explicit sign-out', async () => {

@@ -311,3 +311,164 @@ export function closeBrowserWindow(id: number): void {
   const win = windows.get(id);
   if (win && !win.isDestroyed()) win.close();
 }
+
+let verificationWin: BrowserWindow | null = null;
+
+function isAllowedChallengeUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' && /(^|\.)(captcha-delivery\.com|datadome\.co)$/i.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+const VERIFICATION_RETURN_URL = 'bitchord://verification-done';
+
+function injectVerificationOverlayScript(challengeUrl: string): string {
+  return `(() => {
+    const rootId = 'bitchord-sc-verify-root';
+    if (document.getElementById(rootId)) return;
+    if (document.querySelector('iframe[src*="captcha-delivery.com"]')) return;
+    if (!window.__bitchordDdMsgBound) {
+      window.__bitchordDdMsgBound = true;
+      window.addEventListener('message', (ev) => {
+        try {
+          const originHost = new URL(ev.origin).hostname;
+          if (!/(^|\\.)(captcha-delivery\\.com|datadome\\.co)$/i.test(originHost)) return;
+          const data = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+          if (!data || typeof data.cookie !== 'string') return;
+          const match = /(?:^|;\\s*)datadome=([^;\\s]+)/i.exec(data.cookie);
+          if (!match || !match[1]) return;
+          document.cookie = 'datadome=' + match[1] + '; Domain=.soundcloud.com; Path=/; Max-Age=31536000; Secure; SameSite=Lax';
+          const bar = document.getElementById('bitchord-sc-verify-status');
+          if (bar) {
+            bar.style.background = '#12381f';
+            bar.textContent = 'Verification complete — returning to BitChord…';
+          }
+          window.location.href = ${JSON.stringify(VERIFICATION_RETURN_URL)};
+        } catch {}
+      });
+    }
+    const root = document.createElement('div');
+    root.id = rootId;
+    root.style.cssText = 'position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;background:#111;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;';
+    const bar = document.createElement('div');
+    bar.id = 'bitchord-sc-verify-status';
+    bar.style.cssText = 'padding:12px 16px;font-size:13px;font-weight:600;background:#1a1a1d;border-bottom:1px solid rgba(255,255,255,0.12);text-align:center;';
+    bar.textContent = 'Complete SoundCloud verification below — BitChord will resume automatically.';
+    const frame = document.createElement('iframe');
+    frame.src = ${JSON.stringify(challengeUrl)};
+    frame.style.cssText = 'flex:1;width:100%;border:0;background:#fff;';
+    frame.allow = 'fullscreen';
+    root.appendChild(bar);
+    root.appendChild(frame);
+    (document.body || document.documentElement).appendChild(root);
+  })();`;
+}
+
+/**
+ * Opens a single visible verification window on `https://soundcloud.com/`
+ * hosting the DataDome challenge URL in an iframe so the user can complete
+ * verification directly, cookies persist onto `.soundcloud.com`, and the
+ * window closes automatically to return to BitChord.
+ */
+export function openSoundCloudVerificationWindow(
+  challengeUrl: string,
+  parent?: BrowserWindow | null,
+  onCookieUpdated?: () => void,
+): BrowserWindow | null {
+  if (!isAllowedChallengeUrl(challengeUrl)) return null;
+  if (verificationWin && !verificationWin.isDestroyed()) {
+    verificationWin.show();
+    verificationWin.focus();
+    return verificationWin;
+  }
+
+  let initialDatadome: string | null = null;
+  let initialDatadomeReady = false;
+  void session.defaultSession.cookies
+    .get({ url: 'https://soundcloud.com/', name: 'datadome' })
+    .then(([c]) => {
+      initialDatadome = c?.value ?? null;
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      initialDatadomeReady = true;
+    });
+
+  const win = new BrowserWindow({
+    width: 540,
+    height: 700,
+    title: 'SoundCloud Verification',
+    autoHideMenuBar: true,
+    ...(parent && !parent.isDestroyed() ? { parent } : {}),
+    webPreferences: {
+      session: session.defaultSession,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  verificationWin = win;
+
+  let closing = false;
+  let closeTimer: NodeJS.Timeout | null = null;
+  const finishAndReturn = () => {
+    if (closing) return;
+    closing = true;
+    void session.defaultSession.cookies.flushStore().catch(() => undefined);
+    onCookieUpdated?.();
+    closeTimer = setTimeout(() => {
+      if (!win.isDestroyed()) win.close();
+      if (parent && !parent.isDestroyed()) {
+        if (parent.isMinimized()) parent.restore();
+        parent.show();
+        parent.focus();
+      }
+    }, 350);
+  };
+
+  win.webContents.setWindowOpenHandler(({ url: next }) => {
+    openExternally(next);
+    return { action: 'deny' };
+  });
+
+  win.webContents.on('will-navigate', (event, next) => {
+    if (next === VERIFICATION_RETURN_URL) {
+      event.preventDefault();
+      finishAndReturn();
+    }
+  });
+
+  const onCookieChanged = (_event: Electron.Event, cookie: Electron.Cookie, _cause: string, removed: boolean) => {
+    if (removed || cookie.name !== 'datadome' || !/(^|\.)soundcloud\.com$/i.test(cookie.domain ?? '')) return;
+    if (!initialDatadomeReady || !cookie.value?.trim() || cookie.value === initialDatadome) return;
+    initialDatadome = cookie.value;
+    void session.defaultSession.cookies.flushStore().catch(() => undefined);
+    onCookieUpdated?.();
+  };
+
+  session.defaultSession.cookies?.on?.('changed', onCookieChanged);
+  win.on('closed', () => {
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+    session.defaultSession.cookies?.removeListener?.('changed', onCookieChanged);
+    if (verificationWin === win) verificationWin = null;
+  });
+
+  const injectIfReady = () => {
+    if (win.isDestroyed()) return;
+    const current = win.webContents.getURL();
+    if (/^https:\/\/(www\.)?soundcloud\.com\//i.test(current)) {
+      void win.webContents.executeJavaScript(injectVerificationOverlayScript(challengeUrl)).catch(() => undefined);
+    }
+  };
+  win.webContents.on('dom-ready', injectIfReady);
+  win.webContents.on('did-finish-load', injectIfReady);
+
+  void win.loadURL('https://soundcloud.com/');
+  return win;
+}

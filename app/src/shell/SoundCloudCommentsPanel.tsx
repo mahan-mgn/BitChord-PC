@@ -30,12 +30,38 @@ export function SoundCloudCommentsPanel({
   compact = false,
   canSeek = true,
   onSeek,
+  surface = 'dark',
 }: {
   trackId: string;
   compact?: boolean;
   canSeek?: boolean;
   onSeek?: (seconds: number) => void;
+  /** `'dark'` for frosted-dark overlays (FullScreenPlayer, SongInfoDialog); `'theme'` for normal pages. */
+  surface?: 'dark' | 'theme';
 }) {
+  const themed = surface === 'theme';
+  const tone = {
+    rootBorder: themed ? 'border-divider' : 'border-white/12',
+    icon: themed ? 'text-secondary' : 'text-white/70',
+    headingCompact: themed ? 'text-[13px] font-semibold text-primary' : 'text-[13px] font-semibold text-white/90',
+    badge: themed ? 'bg-quaternary text-secondary' : 'bg-white/12 text-white/75',
+    sortWrap: themed ? 'bg-quaternary/80' : 'bg-white/8',
+    sortActive: themed ? 'bg-pill-bg text-pill' : 'bg-white/20 text-white',
+    sortIdle: themed ? 'text-secondary hover:text-primary' : 'text-white/60 hover:text-white',
+    spinner: themed ? 'text-secondary' : 'text-white/55',
+    errorCard: themed ? 'bg-quinary text-secondary' : 'bg-white/6 text-white/70',
+    retryBtn: themed ? 'bg-quaternary text-primary hover:bg-tertiary/35' : 'bg-white/12 text-white hover:bg-white/20',
+    empty: themed ? 'text-secondary' : 'text-white/50',
+    card: themed ? 'bg-quinary/70 hover:bg-quaternary/75' : 'bg-white/[0.05] hover:bg-white/[0.09]',
+    cardActive: themed ? 'bg-quaternary ring-1 ring-divider' : 'bg-white/16 ring-1 ring-white/25',
+    avatarBg: themed ? 'bg-quaternary' : 'bg-white/10',
+    avatarFallback: themed ? 'bg-quaternary text-primary' : 'bg-white/14 text-white/80',
+    author: themed ? 'text-primary' : 'text-white/90',
+    timeDisabled: themed ? 'bg-quaternary text-secondary' : 'bg-white/12 text-white/70',
+    relDate: themed ? 'text-tertiary' : 'text-white/40',
+    body: themed ? 'text-primary/90' : 'text-white/82',
+    loadMore: themed ? 'bg-quaternary text-primary hover:bg-tertiary/35' : 'bg-white/10 text-white/85 hover:bg-white/16',
+  };
   const { data, isPending, isError, refetch } = useSoundCloudComments(trackId, 60, Boolean(trackId));
   const [extraComments, setExtraComments] = useState<SoundCloudComment[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -85,6 +111,8 @@ export function SoundCloudCommentsPanel({
       const page = await fetchSoundCloudComments(trackId, 60, nextCursor);
       setExtraComments((prev) => [...prev, ...page.comments]);
       setNextCursor(page.nextHref);
+    } catch (err) {
+      toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t load more comments');
     } finally {
       setLoadingMore(false);
     }
@@ -110,33 +138,34 @@ export function SoundCloudCommentsPanel({
           setDraft('');
           toast(timestampMs != null ? `Comment posted at ${clock(timestampMs / 1000)}` : 'Comment posted');
         },
-        onError: () => toast('Couldn’t post comment'),
+        onError: (err) =>
+          toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t post comment'),
       },
     );
   };
 
   return (
-    <div className={compact ? 'border-t border-white/12 pt-3' : 'flex min-h-0 flex-1 flex-col pt-3'}>
+    <div className={compact ? `border-t ${themed ? 'border-transparent pt-0' : `${tone.rootBorder} pt-3`}` : 'flex min-h-0 flex-1 flex-col pt-3'}>
       <div className={`flex items-center justify-between gap-2 ${compact ? 'pb-2' : 'pb-3'}`}>
         <div className="flex items-center gap-2">
-          <MessageSquare size={compact ? 14 : 16} className="text-white/70" />
-          <h3 className={compact ? 'text-[13px] font-semibold text-white/90' : 'type-title-2 text-primary'}>
+          <MessageSquare size={compact ? 14 : 16} className={tone.icon} />
+          <h3 className={compact ? tone.headingCompact : 'type-title-2 text-primary'}>
             Comments
           </h3>
           {allComments.length > 0 && (
-            <span className="rounded-pill bg-white/12 px-2 py-0.5 text-[11px] font-medium tabular-nums text-white/75">
+            <span className={`rounded-pill px-2 py-0.5 text-[11px] font-medium tabular-nums ${tone.badge}`}>
               {allComments.length}
               {nextCursor ? '+' : ''}
             </span>
           )}
         </div>
         {allComments.length > 1 && (
-          <div className="flex items-center gap-1 rounded-pill bg-white/8 p-0.5 text-[11px] font-medium">
+          <div className={`flex items-center gap-1 rounded-pill p-0.5 text-[11px] font-medium ${tone.sortWrap}`}>
             <button
               type="button"
               onClick={() => setSortMode('timed')}
               className={`rounded-pill px-2 py-0.5 transition-colors ${
-                sortMode === 'timed' ? 'bg-white/20 text-white' : 'text-white/60 hover:text-white'
+                sortMode === 'timed' ? tone.sortActive : tone.sortIdle
               }`}
             >
               Timeline
@@ -145,7 +174,7 @@ export function SoundCloudCommentsPanel({
               type="button"
               onClick={() => setSortMode('recent')}
               className={`rounded-pill px-2 py-0.5 transition-colors ${
-                sortMode === 'recent' ? 'bg-white/20 text-white' : 'text-white/60 hover:text-white'
+                sortMode === 'recent' ? tone.sortActive : tone.sortIdle
               }`}
             >
               Recent
@@ -155,22 +184,22 @@ export function SoundCloudCommentsPanel({
       </div>
 
       {isPending ? (
-        <div className="flex items-center justify-center py-8 text-white/55">
+        <div className={`flex items-center justify-center py-8 ${tone.spinner}`}>
           <Loader2 size={18} className="animate-spin" />
         </div>
       ) : isError ? (
-        <div className="flex items-center justify-between rounded-[12px] bg-white/6 px-3 py-2.5 text-[12px] text-white/70">
+        <div className={`flex items-center justify-between rounded-[12px] px-3 py-2.5 text-[12px] ${tone.errorCard}`}>
           <span>Couldn’t load comments.</span>
           <button
             type="button"
             onClick={() => void refetch()}
-            className="rounded-pill bg-white/12 px-2.5 py-1 font-medium text-white hover:bg-white/20"
+            className={`rounded-pill px-2.5 py-1 font-medium ${tone.retryBtn}`}
           >
             Retry
           </button>
         </div>
       ) : sortedComments.length === 0 ? (
-        <p className="py-6 text-center text-[13px] text-white/50">No comments yet on SoundCloud.</p>
+        <p className={`py-6 text-center text-[13px] ${tone.empty}`}>No comments yet on SoundCloud.</p>
       ) : (
         <div className={compact ? 'space-y-2.5' : 'min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 [scrollbar-width:none]'}>
           {sortedComments.map((comment) => {
@@ -184,7 +213,7 @@ export function SoundCloudCommentsPanel({
               <div
                 key={comment.id}
                 className={`flex items-start gap-2.5 rounded-[12px] px-2.5 py-2 transition-colors ${
-                  active ? 'bg-white/16 ring-1 ring-white/25' : 'bg-white/[0.05] hover:bg-white/[0.09]'
+                  active ? tone.cardActive : tone.card
                 }`}
               >
                 {comment.authorAvatarUrl ? (
@@ -192,16 +221,16 @@ export function SoundCloudCommentsPanel({
                     src={comment.authorAvatarUrl}
                     alt=""
                     referrerPolicy="no-referrer"
-                    className="mt-0.5 size-7 shrink-0 rounded-full object-cover bg-white/10"
+                    className={`mt-0.5 size-7 shrink-0 rounded-full object-cover ${tone.avatarBg}`}
                   />
                 ) : (
-                  <div className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full bg-white/14 text-[11px] font-semibold text-white/80">
+                  <div className={`mt-0.5 grid size-7 shrink-0 place-items-center rounded-full text-[11px] font-semibold ${tone.avatarFallback}`}>
                     {comment.author.slice(0, 1).toUpperCase()}
                   </div>
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span className="truncate text-[12px] font-semibold text-white/90">{comment.author}</span>
+                    <span className={`truncate text-[12px] font-semibold ${tone.author}`}>{comment.author}</span>
                     {comment.timestampMs != null && (
                       <button
                         type="button"
@@ -212,16 +241,18 @@ export function SoundCloudCommentsPanel({
                           active
                             ? 'bg-[#ff5500] text-white'
                             : canSeek
-                              ? 'bg-[#ff5500]/22 text-[#ff884d] hover:bg-[#ff5500] hover:text-white'
-                              : 'bg-white/12 text-white/70'
+                              ? themed
+                                ? 'bg-[#ff5500]/16 text-[#ff5500] hover:bg-[#ff5500] hover:text-white'
+                                : 'bg-[#ff5500]/22 text-[#ff884d] hover:bg-[#ff5500] hover:text-white'
+                              : tone.timeDisabled
                         }`}
                       >
                         at {clock(comment.timestampMs / 1000)}
                       </button>
                     )}
-                    {relDate && <span className="ml-auto text-[10px] text-white/40">{relDate}</span>}
+                    {relDate && <span className={`ml-auto text-[10px] ${tone.relDate}`}>{relDate}</span>}
                   </div>
-                  <p className="mt-0.5 text-[12.5px] leading-[17px] break-words text-white/82">{comment.body}</p>
+                  <p className={`mt-0.5 text-[12.5px] leading-[17px] break-words ${tone.body}`}>{comment.body}</p>
                 </div>
               </div>
             );
@@ -231,7 +262,7 @@ export function SoundCloudCommentsPanel({
               type="button"
               disabled={loadingMore}
               onClick={() => void loadMore()}
-              className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-[12px] bg-white/10 py-2 text-[12px] font-medium text-white/85 transition-colors hover:bg-white/16 disabled:opacity-50"
+              className={`mt-1 flex w-full items-center justify-center gap-1.5 rounded-[12px] py-2 text-[12px] font-medium transition-colors disabled:opacity-50 ${tone.loadMore}`}
             >
               {loadingMore && <Loader2 size={13} className="animate-spin" />}
               {loadingMore ? 'Loading…' : 'Load more comments'}

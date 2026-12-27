@@ -22,7 +22,8 @@ import { deleteDownload, downloadExists, findAnimatedArt, handleLocalAudioReques
 import { configFlush, configGet, configSet } from './configStore';
 import { playbackFlush, playbackGet, playbackSaveNow, playbackSet } from './playbackStore';
 import { forgetSession, signOutOf } from './signOut';
-import { browserWindows, closeBrowserWindow, openBrowserWindow, openExternally, opensInApp } from './windows';
+import { executeSoundCloudWebRequest, resetSoundCloudBridge } from './soundcloudBridge';
+import { browserWindows, closeBrowserWindow, openBrowserWindow, openExternally, openSoundCloudVerificationWindow, opensInApp } from './windows';
 import {
   disposeExclusiveSync,
   getExclusiveCapabilities,
@@ -249,6 +250,9 @@ const dispatch = createDispatcher({
   browser: 'chromium',
   capabilities: CAPABILITIES,
   broadcast,
+  onSoundCloudChallenge(challengeUrl) {
+    openSoundCloudVerificationWindow(challengeUrl, mainWindow, () => resetSoundCloudBridge());
+  },
 });
 
 /**
@@ -264,6 +268,7 @@ async function handleBridge(message: BridgeRequest): Promise<BridgeResponse> {
     return response;
   }
   if (service === 'soundcloud') {
+    resetSoundCloudBridge();
     await soundcloud.clearStaleSessionCookie();
   }
   await forgetSession(service);
@@ -477,6 +482,7 @@ app.whenReady().then(async () => {
   protocol.handle(THUMB_SCHEME, (request) => handleLocalThumbRequest(request));
   protocol.handle(MODEL_SCHEME, (request) => handleModelRequest(request));
   installHeaderRules();
+  soundcloud.setWebRequestExecutor(executeSoundCloudWebRequest);
   serveBridge();
   await serveDesktopSettings();
   // BitChord Connect: phones running BitChord on this network (connect/manager.ts).
@@ -615,6 +621,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  resetSoundCloudBridge();
   disposeExclusiveSync();
   thumbar?.dispose();
   playbackFlush();

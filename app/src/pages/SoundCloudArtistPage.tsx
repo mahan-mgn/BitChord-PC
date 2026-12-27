@@ -134,6 +134,8 @@ function SoundCloudLatestRelease({
           fallbackArtwork: full.artworkUrl,
         });
       }
+    } catch (err) {
+      toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t load release tracks');
     } finally {
       setPlaying(false);
     }
@@ -400,12 +402,18 @@ export default function SoundCloudArtistPage() {
           if (latestRelease.playlist) {
             setPlaylistLike.mutate(
               { playlistId: latestRelease.playlist.id, liked: !latestSaved },
-              { onError: () => toast('Couldn’t update like state') },
+              {
+                onError: (err) =>
+                  toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update like state'),
+              },
             );
           } else if (latestRelease.track) {
             setTrackLike.mutate(
               { trackId: latestRelease.track.id, liked: !latestSaved },
-              { onError: () => toast('Couldn’t update like state') },
+              {
+                onError: (err) =>
+                  toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update like state'),
+              },
             );
           }
         }
@@ -468,6 +476,8 @@ export default function SoundCloudArtistPage() {
       const next = await fetchSoundCloudFollowers(id, 30, followersCursor);
       setExtraFollowers((prev) => [...prev, ...next.users]);
       setFollowersCursor(next.nextHref);
+    } catch (err) {
+      toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t load more followers');
     } finally {
       setLoadingMoreFollowers(false);
     }
@@ -480,6 +490,8 @@ export default function SoundCloudArtistPage() {
       const next = await fetchSoundCloudUserFollowings(id, 30, followingsCursor);
       setExtraFollowings((prev) => [...prev, ...next.users]);
       setFollowingsCursor(next.nextHref);
+    } catch (err) {
+      toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t load more following');
     } finally {
       setLoadingMoreFollowings(false);
     }
@@ -606,7 +618,10 @@ export default function SoundCloudArtistPage() {
                 onClick={() =>
                   setFollow.mutate(
                     { userId: user.id, following: !isFollowing },
-                    { onError: () => toast('Couldn’t update follow state') },
+                    {
+                      onError: (err) =>
+                        toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update follow state'),
+                    },
                   )
                 }
               >
@@ -909,7 +924,9 @@ export default function SoundCloudArtistPage() {
           <h2 className="mx-(--body-gutter) mb-3 type-title-2-emphasized">
             Followers ({(user.followersCount ?? followerUsers.length).toLocaleString()})
           </h2>
-          {followersQuery.isPending ? (
+          {followersQuery.isError && !followersQuery.data ? (
+            <LoadError error={followersQuery.error} onRetry={() => void followersQuery.refetch()} />
+          ) : followersQuery.isPending ? (
             <div className="mx-(--body-gutter) py-8 text-secondary">
               <Loader2 size={20} className="animate-spin" />
             </div>
@@ -947,7 +964,9 @@ export default function SoundCloudArtistPage() {
           <h2 className="mx-(--body-gutter) mb-3 type-title-2-emphasized">
             Following ({(user.followingsCount ?? followingUsers.length).toLocaleString()})
           </h2>
-          {followingsQuery.isPending ? (
+          {followingsQuery.isError && !followingsQuery.data ? (
+            <LoadError error={followingsQuery.error} onRetry={() => void followingsQuery.refetch()} />
+          ) : followingsQuery.isPending ? (
             <div className="mx-(--body-gutter) py-8 text-secondary">
               <Loader2 size={20} className="animate-spin" />
             </div>
