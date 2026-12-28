@@ -32,6 +32,9 @@ export const soundCloudTrackIdOf = (key: string) => (isSoundCloudKey(key) ? key.
 /** Cached per-track SoundCloud metadata for context menus (permalink sharing, artist page navigation, duration, Song Info). */
 const trackMetaCache = new Map<string, SoundCloudTrack>();
 
+/** Cached per-playlist/album SoundCloud metadata for instant optimistic library/repost/profile updates. */
+const playlistMetaCache = new Map<string, SoundCloudPlaylist>();
+
 export function rememberSoundCloudTrack(track: SoundCloudTrack): void {
   if (trackMetaCache.size > 10_000) trackMetaCache.clear();
   trackMetaCache.set(soundCloudTrackKey(track.id), track);
@@ -39,6 +42,17 @@ export function rememberSoundCloudTrack(track: SoundCloudTrack): void {
 
 export function getSoundCloudTrackMeta(key: string): SoundCloudTrack | null {
   return trackMetaCache.get(key) ?? null;
+}
+
+export function rememberSoundCloudPlaylist(playlist: SoundCloudPlaylist): void {
+  if (!playlist.id || playlist.id === 'likes') return;
+  if (playlistMetaCache.size > 2_000) playlistMetaCache.clear();
+  const prev = playlistMetaCache.get(playlist.id);
+  playlistMetaCache.set(playlist.id, prev ? { ...prev, ...playlist, tracks: playlist.tracks ?? prev.tracks } : playlist);
+}
+
+export function getSoundCloudPlaylistMeta(playlistId: string): SoundCloudPlaylist | null {
+  return playlistMetaCache.get(playlistId) ?? null;
 }
 
 function bridge() {
@@ -296,6 +310,8 @@ export async function searchSoundCloud(
 ): Promise<SoundCloudSearchResults> {
   const res = await bridge().call('soundcloud.search', { query, kind, limit, offset }, { timeoutMs: 25_000 });
   res.tracks.forEach(rememberSoundCloudTrack);
+  res.albums?.forEach(rememberSoundCloudPlaylist);
+  res.playlists?.forEach(rememberSoundCloudPlaylist);
   return res;
 }
 
@@ -313,7 +329,10 @@ export async function fetchSoundCloudStream(
 export async function resolveSoundCloudUrl(url: string): Promise<SoundCloudResolved | null> {
   const res = await bridge().call('soundcloud.resolve', { url }, { timeoutMs: 25_000 });
   if (res?.kind === 'track') rememberSoundCloudTrack(res.track);
-  if (res?.kind === 'playlist') res.playlist.tracks?.forEach(rememberSoundCloudTrack);
+  if (res?.kind === 'playlist') {
+    rememberSoundCloudPlaylist(res.playlist);
+    res.playlist.tracks?.forEach(rememberSoundCloudTrack);
+  }
   return res;
 }
 
@@ -327,6 +346,7 @@ export async function fetchSoundCloudPlaylist(
     limit !== undefined || cursor !== undefined ? { playlistId, limit, cursor } : { playlistId },
     { timeoutMs: 45_000 },
   );
+  rememberSoundCloudPlaylist(res);
   res.tracks?.forEach(rememberSoundCloudTrack);
   return res;
 }
@@ -346,15 +366,33 @@ export async function fetchSoundCloudUser(userId: string): Promise<{
   res.topTracks?.forEach(rememberSoundCloudTrack);
   res.likes.forEach(rememberSoundCloudTrack);
   res.reposts.forEach(rememberSoundCloudTrack);
+  res.playlists.forEach(rememberSoundCloudPlaylist);
+  res.likedPlaylists.forEach(rememberSoundCloudPlaylist);
+  res.repostedPlaylists.forEach(rememberSoundCloudPlaylist);
   return res;
 }
 
 export async function fetchSoundCloudPlaylists(): Promise<SoundCloudPlaylist[]> {
-  return bridge().call('soundcloud.playlists', {}, { timeoutMs: 45_000 });
+  const res = await bridge().call('soundcloud.playlists', {}, { timeoutMs: 45_000 });
+  res.forEach(rememberSoundCloudPlaylist);
+  return res;
 }
 
 export async function fetchSoundCloudSelections(): Promise<SoundCloudSelection[]> {
-  return bridge().call('soundcloud.selections', {}, { timeoutMs: 25_000 });
+  const res = await bridge().call('soundcloud.selections', {}, { timeoutMs: 25_000 });
+  const deduped = res
+    .map((sel) => {
+      const seen = new Set<string>();
+      const playlists = sel.playlists.filter((pl) => {
+        if (!pl.id || seen.has(pl.id)) return false;
+        seen.add(pl.id);
+        return true;
+      });
+      playlists.forEach(rememberSoundCloudPlaylist);
+      return { ...sel, playlists };
+    })
+    .filter((sel) => sel.playlists.length > 0);
+  return deduped;
 }
 
 export async function fetchSoundCloudLibraryState(refresh = false): Promise<SoundCloudLibraryState> {
@@ -382,6 +420,7 @@ export async function fetchSoundCloudStreamFeed(
     { timeoutMs: 25_000 },
   );
   res.tracks.forEach(rememberSoundCloudTrack);
+  res.playlists.forEach(rememberSoundCloudPlaylist);
   return res;
 }
 
@@ -405,6 +444,7 @@ export async function fetchSoundCloudReposts(
     { timeoutMs: 45_000 },
   );
   res.tracks.forEach(rememberSoundCloudTrack);
+  res.playlists.forEach(rememberSoundCloudPlaylist);
   return res;
 }
 
@@ -489,7 +529,10 @@ export async function createSoundCloudPlaylist(
   sharing: 'public' | 'private' = 'public',
   trackIds: string[] = [],
 ): Promise<SoundCloudPlaylist> {
-  return bridge().call('soundcloud.createPlaylist', { title, sharing, trackIds }, { timeoutMs: 25_000 });
+  const res = await bridge().call('soundcloud.createPlaylist', { title, sharing, trackIds }, { timeoutMs: 25_000 });
+  rememberSoundCloudPlaylist(res);
+  res.tracks?.forEach(rememberSoundCloudTrack);
+  return res;
 }
 
 export async function updateSoundCloudPlaylistTracks(
@@ -497,6 +540,7 @@ export async function updateSoundCloudPlaylistTracks(
   opts: { trackIds?: string[]; addTrackIds?: string[]; removeTrackId?: string },
 ): Promise<SoundCloudPlaylist> {
   const res = await bridge().call('soundcloud.updatePlaylistTracks', { playlistId, ...opts }, { timeoutMs: 30_000 });
+  rememberSoundCloudPlaylist(res);
   res.tracks?.forEach(rememberSoundCloudTrack);
   return res;
 }
@@ -507,7 +551,9 @@ export async function renameSoundCloudPlaylist(
   description?: string,
   sharing?: 'public' | 'private',
 ): Promise<SoundCloudPlaylist> {
-  return bridge().call('soundcloud.renamePlaylist', { playlistId, title, description, sharing }, { timeoutMs: 20_000 });
+  const res = await bridge().call('soundcloud.renamePlaylist', { playlistId, title, description, sharing }, { timeoutMs: 20_000 });
+  rememberSoundCloudPlaylist(res);
+  return res;
 }
 
 export async function deleteSoundCloudPlaylist(playlistId: string): Promise<{ ok: boolean }> {

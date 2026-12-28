@@ -321,6 +321,47 @@ export function applyRemoteLike(videoId: string, liked: boolean) {
   refreshLikedLists();
 }
 
+function dropTrackFromLikedLists(videoId: string): Array<[readonly unknown[], unknown]> {
+  const snapshots: Array<[readonly unknown[], unknown]> = [];
+  const songsKey = ['music', 'library', 'songs'] as const;
+  snapshots.push([songsKey, queryClient.getQueryData(songsKey)]);
+  queryClient.setQueryData<InfiniteData<Paged<BrowsePage>>>(songsKey, (old) => {
+    if (!old) return old;
+    return {
+      ...old,
+      pages: old.pages.map((page) => ({
+        ...page,
+        data: {
+          ...page.data,
+          tracks: page.data.tracks.filter((t) => t.videoId !== videoId),
+        },
+      })),
+    };
+  });
+  for (const pid of [LIKED_MUSIC_PLAYLIST, `VL${LIKED_MUSIC_PLAYLIST}`]) {
+    const key = ['music', 'playlist', pid] as const;
+    snapshots.push([key, queryClient.getQueryData(key)]);
+    queryClient.setQueryData<InfiniteData<PlaylistChunk>>(key, (old) => {
+      if (!old) return old;
+      return {
+        ...old,
+        pages: old.pages.map((chunk) => ({
+          ...chunk,
+          tracks: chunk.tracks.filter((t) => t.videoId !== videoId),
+        })),
+      };
+    });
+  }
+  return snapshots;
+}
+
+function restoreMusicSnapshots(snapshots: Array<[readonly unknown[], unknown]> | undefined) {
+  if (!snapshots) return;
+  for (const [key, data] of snapshots) {
+    queryClient.setQueryData(key, data);
+  }
+}
+
 /** Like or unlike, shown at once and put back if YouTube refuses. */
 export function useSetLiked() {
   return useMutation({
@@ -328,11 +369,13 @@ export function useSetLiked() {
     onMutate: ({ videoId, liked }) => {
       const previous = queryClient.getQueryData<LikeStatus>(likeKey(videoId));
       queryClient.setQueryData<LikeStatus>(likeKey(videoId), liked ? 'LIKE' : 'INDIFFERENT');
+      const listSnapshots = !liked ? dropTrackFromLikedLists(videoId) : undefined;
       announceLike(videoId, liked);
-      return { previous };
+      return { previous, listSnapshots };
     },
     onError: (_error, { videoId }, context) => {
       queryClient.setQueryData(likeKey(videoId), context?.previous);
+      restoreMusicSnapshots(context?.listSnapshots);
       announceLike(videoId, context?.previous === 'LIKE');
     },
     onSettled: refreshLikedLists,
@@ -346,27 +389,51 @@ export function useSetDisliked() {
     onMutate: ({ videoId, disliked }) => {
       const previous = queryClient.getQueryData<LikeStatus>(likeKey(videoId));
       queryClient.setQueryData<LikeStatus>(likeKey(videoId), disliked ? 'DISLIKE' : 'INDIFFERENT');
-      return { previous };
+      const listSnapshots = disliked ? dropTrackFromLikedLists(videoId) : undefined;
+      return { previous, listSnapshots };
     },
-    onError: (_error, { videoId }, context) => queryClient.setQueryData(likeKey(videoId), context?.previous),
+    onError: (_error, { videoId }, context) => {
+      queryClient.setQueryData(likeKey(videoId), context?.previous);
+      restoreMusicSnapshots(context?.listSnapshots);
+    },
     onSettled: () => {
       // A disliked song leaves Liked Music if it was there.
-      void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'songs'] });
-      void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', LIKED_MUSIC_PLAYLIST] });
-      void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${LIKED_MUSIC_PLAYLIST}`] });
+      refreshLikedLists();
     },
   });
 }
 
-/** "Remove from this playlist": the playlist's pages are fetched again once YouTube has it. */
+/** "Remove from this playlist": removed immediately and re-fetched once YouTube has it. */
 export function useRemoveFromPlaylist() {
   return useMutation({
     mutationFn: ({ playlistId, videoId, setVideoId }: { playlistId: string; videoId: string; setVideoId: string }) =>
       removeFromPlaylist(playlistId, videoId, setVideoId),
+    onMutate: ({ playlistId, setVideoId }) => {
+      const bare = playlistId.replace(/^VL/, '');
+      const snapshots: Array<[readonly unknown[], unknown]> = [];
+      for (const pid of [bare, `VL${bare}`]) {
+        const key = ['music', 'playlist', pid] as const;
+        snapshots.push([key, queryClient.getQueryData(key)]);
+        queryClient.setQueryData<InfiniteData<PlaylistChunk>>(key, (old) => {
+          if (!old) return old;
+          return {
+            ...old,
+            pages: old.pages.map((chunk) => ({
+              ...chunk,
+              tracks: chunk.tracks.filter((t) => t.removal?.setVideoId !== setVideoId),
+            })),
+          };
+        });
+      }
+      return { snapshots };
+    },
+    onError: (_error, _vars, context) => restoreMusicSnapshots(context?.snapshots),
     onSettled: (_data, _error, { playlistId }) => {
       const bare = playlistId.replace(/^VL/, '');
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', bare] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${bare}`] });
+      void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'playlists'] });
+      void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'sidebar-playlists'] });
     },
   });
 }
@@ -416,8 +483,11 @@ export function useAddToPlaylist() {
     mutationFn: ({ playlistId, videoId }: { playlistId: string; videoId: string | string[] }) =>
       addToPlaylist(playlistId, videoId),
     onSettled: (_data, _error, { playlistId }) => {
-      void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', playlistId] });
-      void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${playlistId.replace(/^VL/, '')}`] });
+      const bare = playlistId.replace(/^VL/, '');
+      void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', bare] });
+      void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${bare}`] });
+      void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'playlists'] });
+      void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'sidebar-playlists'] });
     },
   });
 }
