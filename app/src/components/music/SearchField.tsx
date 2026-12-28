@@ -99,7 +99,7 @@ export function SearchField({
           className="h-[38px] w-full rounded-pill border border-search-border bg-page pt-1.5 pr-[30px] pb-[5px] pl-7 type-body text-primary placeholder:text-tertiary [&::-webkit-search-cancel-button]:hidden"
           type="search"
           value={value}
-          placeholder="Artists, Songs, Lyrics, and More"
+          placeholder={isSc ? 'Artists, Tracks, Albums, and Playlists' : 'Artists, Songs, Lyrics, and More'}
           aria-label="Search"
           role="combobox"
           aria-expanded={showList}

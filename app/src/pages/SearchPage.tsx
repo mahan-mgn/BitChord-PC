@@ -112,7 +112,9 @@ function TopResult({ item }: { item: MusicItem }) {
         <span className="line-clamp-2 type-title-3">{item.title}</span>
         <span className="truncate type-callout text-secondary">
           {[
-            KIND_LABEL[item.kind],
+            item.kind === 'soundcloud-playlist' && (item.subtitle === 'Album' || item.subtitle?.startsWith('Album ·'))
+              ? 'SoundCloud Album'
+              : KIND_LABEL[item.kind],
             item.kind === 'artist' || item.kind === 'soundcloud-artist'
               ? null
               : item.artists.map((a) => a.name).join(', '),
@@ -315,7 +317,36 @@ function SoundCloudResults({ query }: { query: string }) {
     return (
       <>
         {filterBar}
-        <ResultsSkeleton />
+        {filter === 'all' ? (
+          <ResultsSkeleton />
+        ) : filter === 'tracks' ? (
+          <div className="mx-(--body-gutter) mt-5 flex flex-col gap-3" aria-busy="true">
+            {Array.from({ length: 10 }, (_, i) => (
+              <div key={i} className="grid grid-cols-[44px_minmax(0,1fr)_52px] items-center gap-3 py-1">
+                <SkeletonBlock width={44} height={44} radius={6} />
+                <div className="flex flex-col gap-1">
+                  <SkeletonLine lineHeight={16} fontSize={13} width="40%" />
+                  <SkeletonLine lineHeight={15} fontSize={12} width="26%" />
+                </div>
+                <SkeletonLine lineHeight={15} fontSize={12} width={36} style={{ justifyContent: 'flex-end' }} />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className={seeAllGrid} aria-busy="true">
+            {Array.from({ length: 10 }, (_, i) => (
+              <div key={i} className="flex flex-col gap-1.5">
+                <SkeletonBlock
+                  aspectRatio="1"
+                  radius={filter === 'users' ? '50%' : 'var(--radius-artwork-lg)'}
+                  className="w-full"
+                />
+                <SkeletonLine lineHeight={16} fontSize={13} width="70%" />
+                <SkeletonLine lineHeight={15} fontSize={12} width="45%" />
+              </div>
+            ))}
+          </div>
+        )}
       </>
     );
   }
@@ -521,8 +552,9 @@ function ScopePicker({
   onChange: (scope: SearchScope) => void;
 }) {
   if (!showSoundCloud && !showAddons) return null;
+  // On desktop without Addons, the sidebar switcher already toggles YouTube vs SoundCloud.
   return (
-    <div className="mx-(--body-gutter) mt-1 flex">
+    <div className={`mx-(--body-gutter) mt-1 flex${!showAddons ? ' sm:hidden' : ''}`}>
       <div className="inline-flex gap-0.5 rounded-[9px] bg-segmented p-0.5" role="group" aria-label="Search in">
         <button className={scopeButton} aria-pressed={scope === 'music'} onClick={() => onChange('music')}>
           YouTube Music
@@ -574,12 +606,18 @@ export default function SearchPage() {
 
   return (
     <>
-      <div className="sticky top-0 z-[calc(var(--z-default)+5)] flex justify-center px-(--body-gutter) py-3 before:absolute before:inset-0 before:-z-1 before:bg-header-material before:[backdrop-filter:saturate(180%)_blur(20px)]">
-        <SearchField
-          initial={query}
-          scope={scope}
-          onSearch={(q) => setSearch(q, showSoundCloud && isSoundCloudUrl(q) ? 'soundcloud' : scope)}
-        />
+      <div
+        className={`sticky top-0 z-[calc(var(--z-default)+5)] flex justify-center px-(--body-gutter) ${
+          config.desktop ? 'pt-8 pb-3' : 'py-3'
+        } before:absolute before:inset-0 before:-z-1 before:bg-header-material before:[backdrop-filter:saturate(180%)_blur(20px)]`}
+      >
+        <div className="flex w-full justify-center" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+          <SearchField
+            initial={query}
+            scope={scope}
+            onSearch={(q) => setSearch(q, showSoundCloud && isSoundCloudUrl(q) ? 'soundcloud' : scope)}
+          />
+        </div>
       </div>
       <ScopePicker scope={scope} showSoundCloud={showSoundCloud} showAddons={showAddons} onChange={(next) => setSearch(query, next)} />
       {scope === 'addons' ? (

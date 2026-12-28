@@ -1,10 +1,12 @@
 import type { SoundCloudTrack } from '@bitchord/shared/bridge';
 import {
   BadgeCheck,
+  Check,
   Copy,
   ExternalLink,
   Heart,
   Link2,
+  Plus,
   Radio,
   Repeat2,
   ShoppingBag,
@@ -76,7 +78,7 @@ function SpecList({ rows }: { rows: SpecRow[] }) {
     <dl className="divide-y divide-divider">
       {rows.map((row) => (
         <div key={row.label} className="flex items-start justify-between gap-4 py-2.5 first:pt-0 last:pb-0">
-          <dt className="w-[142px] shrink-0 type-callout text-secondary">{row.label}</dt>
+          <dt className="w-[116px] shrink-0 type-callout text-secondary sm:w-[126px]">{row.label}</dt>
           <dd className="min-w-0 flex-1 text-right type-callout text-primary break-words select-text">
             {row.copyable ? (
               <span className="inline-flex max-w-full items-center justify-end gap-1.5">
@@ -88,7 +90,7 @@ function SpecList({ rows }: { rows: SpecRow[] }) {
                 >
                   <Copy size={13} />
                 </button>
-                <span className="min-w-0 break-all">{row.value}</span>
+                <span className="min-w-0 truncate" title={row.value}>{row.value}</span>
               </span>
             ) : (
               row.value
@@ -208,7 +210,9 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
 
   const artistLocation = [scTrack.artistCity, scTrack.artistCountryCode].filter(Boolean).join(', ');
   const artistMeta = [
-    scTrack.artistFollowersCount != null ? `${compactCount(String(scTrack.artistFollowersCount))} followers` : null,
+    scTrack.artistFollowersCount != null
+      ? `${compactCount(String(scTrack.artistFollowersCount))} ${scTrack.artistFollowersCount === 1 ? 'follower' : 'followers'}`
+      : null,
     artistLocation || null,
     scTrack.artistHandle ? `@${scTrack.artistHandle}` : null,
   ]
@@ -322,7 +326,11 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                       },
                     )
                   }
-                  className={`${detailButton.circle} ${liked ? 'bg-[#ff5500]/22 text-[#ff6d26] ring-1 ring-[#ff5500]/45' : ''}`}
+                  className={
+                    liked
+                      ? 'grid size-9 place-items-center rounded-full border-[0.75px] border-[#ff5500]/50 bg-[#ff5500]/22 text-[#ff6d26] transition-colors disabled:opacity-40 enabled:hover:bg-[#ff5500]/30'
+                      : detailButton.circle
+                  }
                 >
                   <Heart size={17} fill={liked ? 'currentColor' : 'none'} />
                 </button>
@@ -343,7 +351,11 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                       },
                     )
                   }
-                  className={`${detailButton.circle} ${reposted ? 'bg-[#ff5500]/22 text-[#ff6d26] ring-1 ring-[#ff5500]/45' : ''}`}
+                  className={
+                    reposted
+                      ? 'grid size-9 place-items-center rounded-full border-[0.75px] border-[#ff5500]/50 bg-[#ff5500]/22 text-[#ff6d26] transition-colors disabled:opacity-40 enabled:hover:bg-[#ff5500]/30'
+                      : detailButton.circle
+                  }
                 >
                   <Repeat2 size={18} />
                 </button>
@@ -423,6 +435,7 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
             {scSignedIn && !isOwnArtist && (
               <button
                 type="button"
+                aria-pressed={following}
                 disabled={setFollow.isPending}
                 onClick={() =>
                   setFollow.mutate(
@@ -433,13 +446,14 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                     },
                   )
                 }
-                className={`rounded-pill px-4 py-1.5 type-callout font-semibold transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-pill px-4 py-1.5 type-callout font-semibold transition-colors ${
                   following
                     ? 'border border-divider bg-quaternary text-primary hover:bg-tertiary/30'
                     : 'bg-[#ff5500] text-white hover:brightness-110'
                 }`}
               >
-                {following ? 'Following' : 'Follow'}
+                {following ? <Check size={14} strokeWidth={2.4} /> : <Plus size={14} strokeWidth={2.4} />}
+                <span>{following ? 'Following' : 'Follow'}</span>
               </button>
             )}
           </section>
@@ -524,6 +538,7 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
           <SoundCloudCommentsPanel
             trackId={scTrack.id}
             compact
+            showComposer
             surface="theme"
             canSeek={isPlayingCurrent}
             onSeek={(sec) => seek(sec)}

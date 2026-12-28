@@ -19,6 +19,7 @@ export function WindowControls() {
   const fullScreen = useUi((s) => s.fullScreen);
   const mac = desktop?.platform === 'darwin';
   const [windowFullScreen, setWindowFullScreen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
   // macOS keeps its native traffic lights even with the title bar hidden. They sit
   // over the page, so the full-screen player (with chrome of its own) hides them
   // while it is open. Entering or leaving OS full screen is when macOS resets them,
@@ -34,6 +35,16 @@ export function WindowControls() {
     // windowFullScreen is a dependency only to re-apply the choice after macOS resets it.
   }, [mac, fullScreen, windowFullScreen]);
 
+  useEffect(() => {
+    if (mac || !desktop?.windowControls) return;
+    const scroller = document.getElementById('scrollable-page');
+    if (!scroller) return;
+    const update = () => setScrolled(scroller.scrollTop > 16);
+    update();
+    scroller.addEventListener('scroll', update, { passive: true });
+    return () => scroller.removeEventListener('scroll', update);
+  }, [mac]);
+
   if (!desktop?.windowControls) return null;
   // macOS uses its native traffic lights even with titleBarStyle:'hidden'.
   if (mac) return null;
@@ -45,7 +56,11 @@ export function WindowControls() {
 
   return (
     <div
-      className="fixed top-0 right-0 z-(--z-web-chrome) flex"
+      className={`fixed top-0 right-0 z-(--z-web-chrome) flex transition-[background-color,backdrop-filter] duration-150 ${
+        scrolled && !fullScreen
+          ? 'rounded-bl-[12px] bg-[color-mix(in_srgb,var(--page-tint,var(--pageBG))_84%,transparent)] [backdrop-filter:blur(16px)_saturate(1.4)]'
+          : ''
+      }`}
       data-tint={pageTint ? (pageTint.dark ? 'dark' : 'light') : undefined}
       style={
         {

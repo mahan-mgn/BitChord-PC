@@ -14,7 +14,6 @@ import { useInfiniteSoundCloudStreamFeed } from '@/data/soundcloud/queries';
 import { useExtension } from '@/extension/useExtension';
 import { useSoundCloudAuth, useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
-import { seeAllGrid, seeAllTracks } from './pageStyles';
 
 export default function SoundCloudStreamPage() {
   const extension = useExtension();
@@ -83,18 +82,22 @@ export default function SoundCloudStreamPage() {
         />
       )}
       {grid.length > 0 && (
-        <ul className={seeAllGrid}>
-          {grid.map((item) => (
-            <li key={item.id}>
-              <SquareLockup item={item} />
-            </li>
-          ))}
-        </ul>
+        <section className="mt-6" aria-label="Playlists & Sets">
+          <h2 className="mx-(--body-gutter) mb-3 type-title-2-emphasized">Playlists &amp; Sets</h2>
+          <ul className="mx-(--body-gutter) grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-x-5 gap-y-6 min-[1260px]:grid-cols-5 min-[1580px]:grid-cols-6">
+            {grid.map((item) => (
+              <li key={item.id}>
+                <SquareLockup item={item} />
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
       {tracks.length > 0 && (
-        <div className={seeAllTracks}>
+        <section className={grid.length > 0 ? 'mt-8' : 'mt-5'} aria-label="Tracks">
+          {grid.length > 0 && <h2 className="mx-(--body-gutter) mb-2 type-title-2-emphasized">Tracks</h2>}
           <TrackList tracks={tracks} variant="playlist" source={{ title: 'SoundCloud Stream', type: 'library', id: 'sc:stream' }} />
-        </div>
+        </section>
       )}
       {(grid.length > 0 || tracks.length > 0) && (
         <LoadMoreFooter

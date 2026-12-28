@@ -467,7 +467,12 @@ export default function SoundCloudPlaylistPage() {
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const firstLikesPage = likesQuery.data?.pages[0];
-  const data = isLikes ? firstLikesPage : playlist.data;
+  const rawData = isLikes ? firstLikesPage : playlist.data;
+  const myAvatarUrl = auth.state === 'ready' ? auth.auth.user?.avatarUrl ?? null : null;
+  const data = useMemo(
+    () => (isLikes && rawData && myAvatarUrl ? { ...rawData, artworkUrl: myAvatarUrl } : rawData),
+    [isLikes, rawData, myAvatarUrl],
+  );
   usePageTint(useArtworkColor(data?.artworkUrl));
 
   const myUserId = auth.state === 'ready' ? auth.auth.user?.id : null;
@@ -581,7 +586,7 @@ export default function SoundCloudPlaylistPage() {
 
   const extra = (
     <>
-      {scSignedIn && data.id !== 'likes' && !isSystemPlaylist && (
+      {scSignedIn && data.id !== 'likes' && !isSystemPlaylist && data.sharing !== 'private' && (
         <button
           type="button"
           className={detailButton.circle}
@@ -664,6 +669,7 @@ export default function SoundCloudPlaylistPage() {
         extra={extra}
         rightActions={
           <AlbumActions
+            kind={data.isAlbum ? 'album' : 'playlist'}
             albumId={`soundcloud:${data.id}`}
             albumTitle={data.title}
             shareLink={data.permalinkUrl ?? `https://soundcloud.com/sets/${data.id}`}

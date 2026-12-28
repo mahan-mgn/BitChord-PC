@@ -279,24 +279,40 @@ function LatestAndTopSongs({
 function SoundCloudTrackShelf({
   title,
   tracks,
+  playlists = [],
   source,
   onSeeAll,
 }: {
   title: string;
   tracks: Track[];
+  playlists?: MusicItem[];
   source: QueueSource;
   onSeeAll: () => void;
 }) {
+  const total = tracks.length + playlists.length;
   return (
     <section className={shelfSection} aria-label={title}>
-      <SectionHeaderButton title={title} count={tracks.length} onClick={onSeeAll} />
-      <ShelfScroller key={`${title}-${tracks.length}`} kind="tracks">
-        {tracks.map((track, i) => (
-          <li key={track.videoId}>
-            <TrackLockup item={trackItem(track)} onPlay={() => playList(tracks, i, { source })} />
-          </li>
-        ))}
-      </ShelfScroller>
+      <SectionHeaderButton title={title} count={total} onClick={onSeeAll} />
+      <div className="flex flex-col gap-6">
+        {tracks.length > 0 && (
+          <ShelfScroller key={`${title}-tracks-${tracks.length}`} kind="tracks">
+            {tracks.map((track, i) => (
+              <li key={track.videoId}>
+                <TrackLockup item={trackItem(track)} onPlay={() => playList(tracks, i, { source })} />
+              </li>
+            ))}
+          </ShelfScroller>
+        )}
+        {playlists.length > 0 && (
+          <ShelfScroller key={`${title}-playlists-${playlists.length}`} kind="square">
+            {playlists.map((item, i) => (
+              <li key={`${item.id}-${i}`}>
+                <SquareLockup item={item} />
+              </li>
+            ))}
+          </ShelfScroller>
+        )}
+      </div>
     </section>
   );
 }
@@ -440,23 +456,28 @@ export default function SoundCloudArtistPage() {
   const source: QueueSource = { title: user.name, type: 'artist', id: `soundcloud:${user.id}` };
   const context = { source };
 
+  const plural = (n: number, singular: string, pluralForm = `${singular}s`) =>
+    `${n.toLocaleString()} ${n === 1 ? singular : pluralForm}`;
+  const headerLikes = user.likesCount != null ? Math.max(user.likesCount, likesTotal) : likesTotal || null;
   const stats = [
-    user.followersCount != null ? `${user.followersCount.toLocaleString()} followers` : null,
+    user.followersCount != null ? plural(user.followersCount, 'follower') : null,
     user.followingsCount != null ? `${user.followingsCount.toLocaleString()} following` : null,
-    user.trackCount != null ? `${user.trackCount.toLocaleString()} tracks` : null,
-    user.likesCount != null ? `${user.likesCount.toLocaleString()} likes` : null,
+    user.trackCount != null ? plural(user.trackCount, 'track') : null,
+    headerLikes != null ? plural(headerLikes, 'like') : null,
   ]
     .filter(Boolean)
     .join(' · ');
 
+  const tracksTabCount = trackRows.length;
+
   const tabs: { id: ArtistTab; label: string; count?: number | null }[] = [
     { id: 'all', label: 'All' },
     { id: 'popular', label: 'Popular tracks', count: popularTrackRows.length },
-    { id: 'tracks', label: 'Tracks', count: trackRows.length },
+    { id: 'tracks', label: 'Tracks', count: tracksTabCount },
     { id: 'albums', label: 'Albums', count: albumItems.length },
     { id: 'playlists', label: 'Playlists', count: playlistItems.length },
     { id: 'reposts', label: 'Reposts', count: repostsTotal },
-    { id: 'likes', label: 'Likes', count: likesTotal },
+    { id: 'likes', label: 'Likes', count: headerLikes ?? likesTotal },
     { id: 'followers', label: 'Followers', count: user.followersCount },
     { id: 'following', label: 'Following', count: user.followingsCount },
   ];
@@ -501,12 +522,6 @@ export default function SoundCloudArtistPage() {
   const shelfList: Shelf[] = [
     ...(albumItems.length ? [{ title: 'Albums', strapline: null, layout: 'square' as const, items: albumItems, seeAll: null }] : []),
     ...(playlistItems.length ? [{ title: 'Playlists', strapline: null, layout: 'square' as const, items: playlistItems, seeAll: null }] : []),
-    ...(repostedPlaylistItems.length
-      ? [{ title: 'Reposted Playlists', strapline: null, layout: 'square' as const, items: repostedPlaylistItems, seeAll: null }]
-      : []),
-    ...(likedPlaylistItems.length
-      ? [{ title: 'Liked Playlists', strapline: null, layout: 'square' as const, items: likedPlaylistItems, seeAll: null }]
-      : []),
   ];
 
   const hasWindowControls = Boolean(desktop?.windowControls && desktop.platform !== 'darwin');
@@ -566,20 +581,28 @@ export default function SoundCloudArtistPage() {
           aria-hidden="true"
         />
         <div
+          className="pointer-events-none absolute inset-0 z-1 bg-[linear-gradient(180deg,transparent_25%,rgba(0,0,0,0.28)_52%,rgba(0,0,0,0.52)_76%,rgba(0,0,0,0.25)_100%)] [[data-tint=light]_&]:hidden"
+          aria-hidden="true"
+        />
+        <div
           className="pointer-events-none absolute inset-0 z-1 bg-[linear-gradient(180deg,transparent_45%,color-mix(in_srgb,var(--page-tint,var(--pageBG))_70%,transparent)_80%,var(--page-tint,var(--pageBG))_100%)]"
           aria-hidden="true"
         />
 
         <div className="absolute inset-x-0 bottom-6 z-2 flex flex-col items-center gap-1.5 px-(--body-gutter) text-center">
           {isOwnProfile && (
-            <span className="rounded-pill bg-[#ff5500] px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-white uppercase">
+            <span className="rounded-pill bg-[#ff5500] px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-white uppercase shadow-[0_2px_10px_#00000055]">
               My Profile
             </span>
           )}
-          <h1 className="type-header-emphasized text-[clamp(34px,5vw,64px)] leading-[1.05] text-primary [[data-tint=dark]_&]:[text-shadow:0_2px_20px_#00000059] [[data-theme=dark]_&]:[text-shadow:0_2px_20px_#00000059] [[data-tint=light]_&]:[text-shadow:none]">
+          <h1 className="type-header-emphasized text-[clamp(34px,5vw,64px)] leading-[1.05] text-primary [[data-tint=dark]_&]:[text-shadow:0_2px_24px_#000000b3] [[data-theme=dark]_&]:[text-shadow:0_2px_24px_#000000b3] [[data-tint=light]_&]:[text-shadow:none]">
             {user.name}
           </h1>
-          {stats && <p className="type-callout-emphasized text-secondary">{stats}</p>}
+          {stats && (
+            <p className="type-callout-emphasized text-secondary [[data-tint=dark]_&]:text-white/90 [[data-tint=dark]_&]:[text-shadow:0_1px_12px_#000000cc] [[data-theme=dark]_&]:[text-shadow:0_1px_12px_#000000cc] [[data-tint=light]_&]:[text-shadow:none]">
+              {stats}
+            </p>
+          )}
           <div className="mt-2.5 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
@@ -626,7 +649,7 @@ export default function SoundCloudArtistPage() {
                 }
               >
                 {isFollowing ? <Check size={15} strokeWidth={2.4} /> : <Plus size={15} strokeWidth={2.4} />}
-                <span>{isFollowing ? 'Followed' : 'Follow'}</span>
+                <span>{isFollowing ? 'Following' : 'Follow'}</span>
               </button>
             )}
           </div>
@@ -708,19 +731,21 @@ export default function SoundCloudArtistPage() {
 
           {shelfList.length > 0 && <Shelves shelves={shelfList} />}
 
-          {repostTrackRows.length > 0 && (
+          {repostsTotal > 0 && (
             <SoundCloudTrackShelf
               title="Reposts"
               tracks={repostTrackRows}
+              playlists={repostedPlaylistItems}
               source={source}
               onSeeAll={() => setTab('reposts')}
             />
           )}
 
-          {likeTrackRows.length > 0 && (
+          {likesTotal > 0 && (
             <SoundCloudTrackShelf
               title="Likes"
               tracks={likeTrackRows}
+              playlists={likedPlaylistItems}
               source={source}
               onSeeAll={() => setTab('likes')}
             />
@@ -755,16 +780,16 @@ export default function SoundCloudArtistPage() {
             <h2 className="type-title-2-emphasized">Popular tracks ({popularTrackRows.length})</h2>
             {popularTrackRows.length > 0 && (
               <div className="flex items-center gap-2">
-                <button className={detailButton.pill} onClick={() => playList(popularTrackRows, 0, context)}>
-                  <PlayIcon size={16} />
-                  <span>Play</span>
-                </button>
                 <button
                   className={detailButton.circle}
                   aria-label="Shuffle"
                   onClick={() => shuffleList(popularTrackRows, context)}
                 >
                   <Shuffle size={17} strokeWidth={2} />
+                </button>
+                <button className={detailButton.pill} onClick={() => playList(popularTrackRows, 0, context)}>
+                  <PlayIcon size={16} />
+                  <span>Play</span>
                 </button>
               </div>
             )}
@@ -783,16 +808,16 @@ export default function SoundCloudArtistPage() {
             <h2 className="type-title-2-emphasized">Tracks ({trackRows.length})</h2>
             {trackRows.length > 0 && (
               <div className="flex items-center gap-2">
-                <button className={detailButton.pill} onClick={() => playList(trackRows, 0, context)}>
-                  <PlayIcon size={16} />
-                  <span>Play</span>
-                </button>
                 <button
                   className={detailButton.circle}
                   aria-label="Shuffle"
                   onClick={() => shuffleList(trackRows, context)}
                 >
                   <Shuffle size={17} strokeWidth={2} />
+                </button>
+                <button className={detailButton.pill} onClick={() => playList(trackRows, 0, context)}>
+                  <PlayIcon size={16} />
+                  <span>Play</span>
                 </button>
               </div>
             )}
@@ -811,16 +836,16 @@ export default function SoundCloudArtistPage() {
             <h2 className="type-title-2-emphasized">Reposts ({repostsTotal})</h2>
             {repostTrackRows.length > 0 && (
               <div className="flex items-center gap-2">
-                <button className={detailButton.pill} onClick={() => playList(repostTrackRows, 0, context)}>
-                  <PlayIcon size={16} />
-                  <span>Play</span>
-                </button>
                 <button
                   className={detailButton.circle}
                   aria-label="Shuffle"
                   onClick={() => shuffleList(repostTrackRows, context)}
                 >
                   <Shuffle size={17} strokeWidth={2} />
+                </button>
+                <button className={detailButton.pill} onClick={() => playList(repostTrackRows, 0, context)}>
+                  <PlayIcon size={16} />
+                  <span>Play</span>
                 </button>
               </div>
             )}
@@ -849,16 +874,16 @@ export default function SoundCloudArtistPage() {
             <h2 className="type-title-2-emphasized">Likes ({likesTotal})</h2>
             {likeTrackRows.length > 0 && (
               <div className="flex items-center gap-2">
-                <button className={detailButton.pill} onClick={() => playList(likeTrackRows, 0, context)}>
-                  <PlayIcon size={16} />
-                  <span>Play</span>
-                </button>
                 <button
                   className={detailButton.circle}
                   aria-label="Shuffle"
                   onClick={() => shuffleList(likeTrackRows, context)}
                 >
                   <Shuffle size={17} strokeWidth={2} />
+                </button>
+                <button className={detailButton.pill} onClick={() => playList(likeTrackRows, 0, context)}>
+                  <PlayIcon size={16} />
+                  <span>Play</span>
                 </button>
               </div>
             )}

@@ -14,6 +14,8 @@ interface MenuProps {
   matchWidth?: boolean;
   /** Width constraints for the popover panel. */
   panelClassName?: string;
+  /** Extra spacing between the trigger button and the menu when opening upward/downward (e.g. to clear the floating player pill). */
+  anchorGap?: number;
   children: ReactNode;
 }
 
@@ -40,6 +42,7 @@ export function Menu({
   label,
   matchWidth,
   panelClassName = 'max-w-[300px] min-w-[185px]',
+  anchorGap = 0,
   children,
 }: MenuProps) {
   const panel = useRef<HTMLDivElement>(null);
@@ -54,19 +57,23 @@ export function Menu({
     const rect = anchor.getBoundingClientRect();
     const pad = 8;
     const width = matchWidth ? { minWidth: rect.width } : {};
+    const endHPos =
+      rect.right < 260
+        ? { left: pad }
+        : { right: Math.max(pad, window.innerWidth - rect.right) };
     if (placement === 'above-start') {
-      const bottom = Math.max(pad, window.innerHeight - rect.bottom);
+      const bottom = Math.max(pad, anchorGap > 0 ? window.innerHeight - rect.top + anchorGap : window.innerHeight - rect.bottom);
       return { left: Math.max(pad, rect.left), bottom, maxHeight: window.innerHeight - bottom - pad, ...width };
     }
     if (placement === 'above-end') {
-      const bottom = Math.max(pad, window.innerHeight - rect.bottom);
-      return { right: Math.max(pad, window.innerWidth - rect.right), bottom, maxHeight: window.innerHeight - bottom - pad, ...width };
+      const bottom = Math.max(pad, anchorGap > 0 ? window.innerHeight - rect.top + anchorGap : window.innerHeight - rect.bottom);
+      return { ...endHPos, bottom, maxHeight: window.innerHeight - bottom - pad, ...width };
     }
     const top = Math.max(pad, rect.top);
     if (placement === 'below-start') {
       return { left: Math.max(pad, rect.left), top, maxHeight: window.innerHeight - top - pad, ...width };
     }
-    return { right: Math.max(pad, window.innerWidth - rect.right), top, maxHeight: window.innerHeight - top - pad, ...width };
+    return { ...endHPos, top, maxHeight: window.innerHeight - top - pad, ...width };
   });
 
   const requestClose = useCallback(
@@ -136,7 +143,7 @@ export function Menu({
     const prevAnchorTransition = anchor.style.transition;
 
     anchor.style.transition = 'none';
-    anchor.style.opacity = '0';
+    if (anchorGap === 0) anchor.style.opacity = '0';
 
     if (reducedMotion) {
       return () => {

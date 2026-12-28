@@ -133,6 +133,7 @@ function Row({
     }),
   );
   const playing = usePlayer((s) => current && (s.status === 'playing' || s.status === 'buffering'));
+  const showIndicator = usePlayer((s) => current && s.status !== 'error');
   const togglePlay = usePlayer((s) => s.togglePlay);
   const unavailable = track.unavailable;
   // Only the playlist row draws the thumbnail; the album row's first cell is a number.
@@ -159,7 +160,7 @@ function Row({
                 aspect={video ? 16 / 9 : 1}
                 radius="var(--radius-artwork-small)"
               />
-              {current && (
+              {showIndicator && (
                 // Android's 3-bar now-playing badge centered over the artwork.
                 <PlayingIndicator
                   playing={playing}
@@ -169,7 +170,7 @@ function Row({
             </>
           ) : (
             <span className="type-body text-secondary group-hover/row:invisible">
-              {current ? (
+              {showIndicator ? (
                 <PlayingIndicator playing={playing} plate={false} className="text-primary group-hover/row:invisible" />
               ) : (
                 (track.index ?? position)
@@ -191,7 +192,7 @@ function Row({
           className={`flex min-w-0 flex-col ${dimmed} group-data-[unavailable=matching]/row:animate-matching motion-reduce:group-data-[unavailable=matching]/row:animate-none`}
         >
           <div className="flex min-w-0 items-center">
-            <span className="truncate type-body text-primary">{track.title}</span>
+            <span dir="auto" className="truncate type-body text-primary">{track.title}</span>
             {track.explicit && <ExplicitBadge />}
             {track.preview && <PreviewBadge />}
           </div>
@@ -205,12 +206,12 @@ function Row({
       {variant === 'playlist' && (
         <>
           <div className={`${secondary} ${dimmed}`}>
-            <span className="truncate type-body">
+            <span dir="auto" className="truncate type-body">
               <Artists artists={track.artists} />
             </span>
           </div>
           <div className={`${tertiary} ${dimmed}`}>
-            <span className="truncate type-body">
+            <span dir="auto" className="truncate type-body">
               {track.album &&
                 (albumHref(track.album.id) ? (
                   <PrefetchLink to={albumHref(track.album.id)!} className={link}>

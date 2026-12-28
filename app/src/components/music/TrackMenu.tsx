@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { AlertCircle, ChevronLeft, ChevronRight, Link2, ListMusic, Minus, MoreHorizontal, Plus, Repeat2, Sparkles } from 'lucide-react';
+import { AlertCircle, ChevronLeft, ChevronRight, Heart, Link2, ListMusic, Minus, MoreHorizontal, Plus, Repeat2, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
@@ -550,7 +550,7 @@ function SoundCloudQuickActionsGroup({ track }: { track: Track }) {
     <MenuQuickActions>
       {scSignedIn && (
         <MenuQuickAction
-          icon={liked ? <LikeFilledIcon size={20} /> : <LikeIcon size={20} />}
+          icon={<Heart size={19} strokeWidth={2.1} className={liked ? 'fill-[#ff5500] text-[#ff5500]' : undefined} />}
           label={liked ? 'Liked' : 'Like'}
           active={liked}
           disabled={libraryState.isPending || setLike.isPending}
@@ -1148,6 +1148,7 @@ export function TrackMenu({
   track,
   className,
   placement,
+  anchorGap,
   variant = 'outside',
   source,
   onOpenChange,
@@ -1156,6 +1157,8 @@ export function TrackMenu({
   className?: string;
   /** Where the menu opens from the button; the player's sit at the bottom of the window. */
   placement?: MenuPlacement;
+  /** Extra vertical gap to clear surrounding floating chrome such as the mini-player pill. */
+  anchorGap?: number;
   /** Now Playing (PlayerBar + FullScreenPlayer) vs Outside Playing Now (rows/cards/search). */
   variant?: TrackMenuVariant;
   /** Optional container context for playlist/history-specific actions. */
@@ -1189,6 +1192,7 @@ export function TrackMenu({
         <Menu
           anchor={anchor}
           placement={placement}
+          anchorGap={anchorGap}
           onClose={close}
           label={track.title}
           panelClassName="w-[252px]"

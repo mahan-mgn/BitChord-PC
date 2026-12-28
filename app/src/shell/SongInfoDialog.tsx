@@ -140,7 +140,7 @@ function SongInfoCard({ track }: { track: Track }) {
   const loading = canFetchRemote && query.isPending;
 
   const standardRows: [string, string | null][] = [
-    [isSoundCloud ? 'Genre / Label' : 'Album', info?.album ?? track.album?.name ?? null],
+    [isSoundCloud ? 'Album / Label' : 'Album', info?.album ?? track.album?.name ?? null],
     ['Release date', info?.releaseDate ?? info?.releaseYear ?? null],
     [isSoundCloud ? 'Plays' : 'Views', info?.views ? compactCount(info.views) : null],
     ['Likes', info?.likes ?? null],
@@ -209,7 +209,7 @@ function SongInfoCard({ track }: { track: Track }) {
                     >
                       <Copy size={13} />
                     </button>
-                    <span className="min-w-0 break-all">{value}</span>
+                    <span className="min-w-0 truncate" title={value!}>{value}</span>
                   </span>
                 ) : (
                   value

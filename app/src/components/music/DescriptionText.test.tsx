@@ -57,6 +57,11 @@ describe('describeLink', () => {
       label: '/ @indiasgotlatentofficial',
       host: 'youtube.com',
     });
+    expect(describeLink('https://youtu.be/7vCDxvk1v18')).toEqual({
+      kind: 'youtube',
+      label: 'youtu.be/7vCDxvk1v18',
+      host: 'youtu.be',
+    });
     expect(describeLink('https://www.instagram.com/indiasgotlatent')).toEqual({
       kind: 'instagram',
       label: '/ indiasgotlatent',

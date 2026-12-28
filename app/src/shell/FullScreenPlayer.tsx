@@ -515,7 +515,7 @@ function LiveSoundCloudCommentPill({
       type="button"
       onClick={onOpen}
       title={`${active.author}: ${active.body}`}
-      className="mt-2.5 flex w-full items-center gap-2 rounded-full border border-white/14 bg-white/8 px-3 py-1.5 text-left transition-colors duration-150 hover:bg-white/14"
+      className="mt-2.5 flex w-full items-center gap-2 rounded-pill border border-white/14 bg-white/8 px-3 py-1.5 text-left transition-colors duration-150 hover:bg-white/14"
     >
       {active.authorAvatarUrl ? (
         <img
@@ -532,10 +532,10 @@ function LiveSoundCloudCommentPill({
       <span className="shrink-0 truncate max-w-[92px] type-[600_11.5px/15px] text-white/90">
         {active.author}
       </span>
-      <span className="shrink-0 rounded-full bg-[#ff5500]/28 px-1.5 py-[1px] type-[600_10px/13px] tabular-nums text-[#ffb38f]">
+      <span className="shrink-0 rounded-pill bg-[#ff5500]/28 px-1.5 py-[1px] type-[600_10px/13px] tabular-nums text-[#ffb38f]">
         {clock(active.timestampMs / 1000)}
       </span>
-      <span className="min-w-0 flex-1 truncate type-[400_12px/15px] text-white/75">
+      <span dir="auto" className="min-w-0 flex-1 truncate type-[400_12px/15px] text-white/75">
         {active.body}
       </span>
     </button>

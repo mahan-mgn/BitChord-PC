@@ -106,10 +106,11 @@ function LockupArtwork({ item, width, aspect, frame = aspect }: { item: MusicIte
     ),
   );
   const playing = usePlayer((s) => current && (s.status === 'playing' || s.status === 'buffering'));
+  const showIndicator = usePlayer((s) => current && s.status !== 'error');
   return (
     <div className="group/art relative rounded-artwork-md">
       <FramedArtwork item={item} width={width} aspect={aspect} frame={frame} />
-      {current && (
+      {showIndicator && (
         <PlayingIndicator
           playing={playing}
           className={`pointer-events-none absolute bottom-2.5 left-2.5 z-1${isPlayable(item) ? ' group-hover/art:invisible' : ''}`}
@@ -201,6 +202,7 @@ export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => 
       }),
   );
   const playing = usePlayer((s) => current && (s.status === 'playing' || s.status === 'buffering'));
+  const showIndicator = usePlayer((s) => current && s.status !== 'error');
   const togglePlay = usePlayer((s) => s.togglePlay);
   const play = onPlay ?? (() => playTrack(item));
   const onArtClick = () => (current ? togglePlay() : play());
@@ -218,7 +220,7 @@ export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => 
           aspect={item.wide ? 16 / 9 : 1}
           radius="var(--radius-artwork-small)"
         />
-        {current && (
+        {showIndicator && (
           <PlayingIndicator
             playing={playing}
             className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 group-hover/track:invisible"
@@ -233,13 +235,13 @@ export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => 
       </button>
       <div className="flex min-w-0 flex-col gap-px px-1">
         <div className="flex min-w-0 items-center type-body">
-          <button className="min-w-0 truncate text-left" onClick={play}>
+          <button dir="auto" className="min-w-0 truncate text-left" onClick={play}>
             {item.title}
           </button>
           {item.explicit && <ExplicitBadge />}
           {item.preview && <PreviewBadge />}
         </div>
-        <div className="truncate type-callout text-secondary">
+        <div dir="auto" className="truncate type-callout text-secondary">
           <Byline item={item} />
         </div>
       </div>

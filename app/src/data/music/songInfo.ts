@@ -2,6 +2,7 @@ import { collect, fetchAlbum, fetchTrackLinks, runsText, type Raw } from '@/data
 import type { Track } from '@/data/music/types';
 import {
   fetchSoundCloudTrackDetails,
+  formatSoundCloudLicense,
   getSoundCloudTrackMeta,
   soundCloudTrackIdOf,
 } from '@/data/soundcloud/api';
@@ -338,7 +339,10 @@ export async function fetchSongInfo(videoId: string, track: Track): Promise<Song
       const text = String(Math.round(sc.bpm));
       credits.push({ role: 'BPM', names: [text], text });
     }
-    if (sc.license) credits.push({ role: 'License', names: [sc.license], text: sc.license });
+    if (sc.license) {
+      const license = formatSoundCloudLicense(sc.license) ?? sc.license;
+      credits.push({ role: 'License', names: [license], text: license });
+    }
     if (sc.tagList) {
       const tags = (sc.tagList.match(/"[^"]+"|\S+/g) ?? [])
         .map((t) => t.replace(/^"|"$/g, '').trim())

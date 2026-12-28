@@ -15,7 +15,7 @@ interface ArtworkProps {
 }
 
 const frame = 'relative isolate w-full overflow-hidden bg-joe artwork-stroke [contain:layout_style_paint]';
-const MAX_LOADED_ARTWORK = 400;
+const MAX_LOADED_ARTWORK = 2000;
 const loadedArtworkUrls = new Set<string>();
 
 function markArtworkLoaded(url: string) {
@@ -39,6 +39,7 @@ export function Artwork({ src, displayWidth, aspect = 1, radius, className, imgC
   const sized = src ? sizedArtwork(src, displayWidth, aspect) : null;
   const url = attempt >= 2 || sized === src ? src : sized;
   const alreadyLoaded = Boolean(url && loadedArtworkUrls.has(url));
+  const isScDefaultAvatar = Boolean(url && /sndcdn\.com\/images\/default_avatar/i.test(url));
   return (
     <div
       className={className ? `${frame} ${className}` : frame}
@@ -56,14 +57,14 @@ export function Artwork({ src, displayWidth, aspect = 1, radius, className, imgC
           }}
           className={`absolute inset-0 size-full object-cover ${
             alreadyLoaded ? 'opacity-100' : 'opacity-0 transition-opacity duration-250 ease-in data-loaded:opacity-100'
-          }${imgClassName ? ` ${imgClassName}` : ''}`}
+          }${isScDefaultAvatar ? ' [[data-theme=dark]_&]:invert [[data-theme=dark]_&]:opacity-55' : ''}${imgClassName ? ` ${imgClassName}` : ''}`}
           src={url}
           alt=""
           // googleusercontent throttles hotlinked images (429) by Referer;
           // without one every artwork on a page loads (measured on Artist).
           referrerPolicy="no-referrer"
-          loading={eager ? 'eager' : 'lazy'}
-          decoding="async"
+          loading={eager || alreadyLoaded ? 'eager' : 'lazy'}
+          decoding={alreadyLoaded ? 'sync' : 'async'}
           draggable={false}
           onLoad={(e) => {
             e.currentTarget.setAttribute('data-loaded', '');

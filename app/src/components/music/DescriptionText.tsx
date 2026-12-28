@@ -125,6 +125,9 @@ export function describeLink(href: string): LinkMeta {
 
   if (/(^|\.)youtube\.com$/.test(host) || host === 'youtu.be') {
     const slug = safeDecode(cleanPath.replace(/^\//, ''));
+    if (host === 'youtu.be') {
+      return { kind: 'youtube', label: slug ? `youtu.be/${slug}` : 'youtu.be', host };
+    }
     return { kind: 'youtube', label: slug ? `/ ${slug}` : 'youtube.com', host };
   }
 
@@ -138,9 +141,9 @@ export function describeLink(href: string): LinkMeta {
     return { kind: 'reddit', label: slug ? `/ ${slug}` : 'reddit.com', host };
   }
 
-  if (/(^|\.)spotify\.com$/.test(host)) {
+  if (/(^|\.)spotify\.com$/.test(host) || host === 'spoti.fi') {
     const slug = safeDecode(cleanPath.replace(/^\//, ''));
-    return { kind: 'spotify', label: slug ? `/ ${slug}` : 'spotify.com', host };
+    return { kind: 'spotify', label: slug ? `/ ${slug}` : host, host };
   }
 
   if (host === 'x.com' || host === 'twitter.com') {

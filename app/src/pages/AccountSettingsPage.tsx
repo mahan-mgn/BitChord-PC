@@ -90,7 +90,7 @@ export default function AccountSettingsPage() {
             label="Share Listening Activity"
             detail={
               present && !extension.extension.info.capabilities.includes('yt.stats')
-                ? 'Update the BitChord extension to share: this version can’t send plays to YouTube.'
+                ? 'Update the BitChord extension to share: this version can’t send plays to YouTube or SoundCloud.'
                 : 'Songs you play here go to your YouTube Music and SoundCloud history and shape recommendations.'
             }
             icon={<History size={18} />}

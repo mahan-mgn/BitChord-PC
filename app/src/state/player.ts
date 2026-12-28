@@ -742,6 +742,8 @@ function convertMusicOnly(at: number): Promise<void> {
   }
   const entry = usePlayer.getState().queue[at];
   if (!entry) return Promise.resolve();
+  // SoundCloud, addon, and local disk tracks are already audio-only; never look them up on YouTube Music.
+  if (entry.track.videoId.startsWith('src:') || entry.track.videoId.startsWith('disk:')) return Promise.resolve();
   if (musicOnlyAnswered.has(entry.track.videoId)) {
     console.warn('[music-only] already answered', entry.track.videoId);
     return Promise.resolve();

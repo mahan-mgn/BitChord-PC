@@ -1,3 +1,4 @@
+import { Heart } from 'lucide-react';
 import { StarFilledIcon, StarIcon } from '@/components/icons/Transport';
 import { useLikeStatus, useSetLiked, useSignedIn } from '@/data/music/queries';
 import { soundCloudTrackIdOf } from '@/data/soundcloud/api';
@@ -44,7 +45,7 @@ function SoundCloudFavoriteButton({
         );
       }}
     >
-      {liked ? <StarFilledIcon size={size} /> : <StarIcon size={size} />}
+      <Heart size={Math.max(15, size - 2)} strokeWidth={2.1} className={liked ? 'fill-[#ff5500] text-[#ff5500]' : undefined} />
     </button>
   );
 }

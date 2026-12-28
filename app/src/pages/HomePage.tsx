@@ -322,10 +322,14 @@ function SoundCloudHomeFeed() {
     soundCloudTrackToTrack(t, i + 1),
   );
 
+  const hasRecentTracks = scSignedIn && recentTracks.length > 0;
   const selectionShelves: Shelf[] = (selections.data ?? [])
     .filter((s) => s.playlists.length > 0)
     .map((s) => ({
-      title: s.title,
+      title:
+        hasRecentTracks && s.title.trim().toLowerCase() === RECENT_TITLE.toLowerCase()
+          ? 'Recently Played Playlists'
+          : s.title,
       strapline: s.description,
       layout: 'square' as const,
       items: s.playlists.map(soundCloudPlaylistToMusicItem),
@@ -364,6 +368,16 @@ function SoundCloudHomeFeed() {
               shelves={[{ title: 'From Your Stream', strapline: null, layout: 'square', items: streamPlaylists, seeAll: null }]}
             />
           )}
+          {scSignedIn && (streamTracks.length > 0 || streamPlaylists.length > 0) && (
+            <LoadMoreFooter
+              hasNextPage={stream.hasNextPage}
+              isFetchingNextPage={stream.isFetchingNextPage}
+              isError={stream.isFetchNextPageError}
+              onLoadMore={() => void stream.fetchNextPage()}
+              autoLoad={false}
+              label="Load more from Stream"
+            />
+          )}
           {topTracks.length > 0 && (
             <TrackShelf
               title="Top 50 · All Music"
@@ -395,16 +409,6 @@ function SoundCloudHomeFeed() {
               to="/soundcloud/genre/chart_top_hiphop"
               tracks={hiphopTracks}
               source={{ title: 'Top Hip-Hop & Rap', type: 'home' }}
-            />
-          )}
-          {scSignedIn && (
-            <LoadMoreFooter
-              hasNextPage={stream.hasNextPage}
-              isFetchingNextPage={stream.isFetchingNextPage}
-              isError={stream.isFetchNextPageError}
-              onLoadMore={() => void stream.fetchNextPage()}
-              autoLoad={false}
-              label="Load more from Stream"
             />
           )}
         </>

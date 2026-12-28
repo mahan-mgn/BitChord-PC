@@ -141,24 +141,29 @@ export default function SettingsPage() {
 
         {/* General settings */}
         {generalMatch && (
-          <Card>
-            {addonsMatch && <AddonsLinkRow />}
-            {match('Downloads') && (
-              <LinkRow to="/settings/downloads" icon={<Download size={20} />} title="Downloads" value="Offline playback" />
+          <>
+            {q && (accountMatch || listenTogetherMatch || connectMatch) && (
+              <h2 className={settingsUi.sectionHeader}>General</h2>
             )}
-            {playbackMatch && (
-              <LinkRow to="/settings/playback" icon={<PlayCircle size={20} />} title="Playback" value="Autoplay, crossfade, Automix, Karaoke" />
-            )}
-            {match('Content Preference') && (
-              <LinkRow to="/settings/content" icon={<Video size={20} />} title="Content Preference" value="Music-only playback" />
-            )}
-            {match('Appearance') && (
-              <LinkRow to="/settings/appearance" icon={<Palette size={20} />} title="Appearance" value="Theme and artwork" />
-            )}
-            {desktopMatch && (
-              <LinkRow to="/settings/desktop" icon={<Monitor size={20} />} title="Desktop" value={DESKTOP_DETAIL} />
-            )}
-          </Card>
+            <Card>
+              {addonsMatch && <AddonsLinkRow />}
+              {match('Downloads') && (
+                <LinkRow to="/settings/downloads" icon={<Download size={20} />} title="Downloads" value="Offline playback" />
+              )}
+              {playbackMatch && (
+                <LinkRow to="/settings/playback" icon={<PlayCircle size={20} />} title="Playback" value="Autoplay, crossfade, Automix, Karaoke" />
+              )}
+              {match('Content Preference') && (
+                <LinkRow to="/settings/content" icon={<Video size={20} />} title="Content Preference" value="Music-only playback" />
+              )}
+              {match('Appearance') && (
+                <LinkRow to="/settings/appearance" icon={<Palette size={20} />} title="Appearance" value="Theme and artwork" />
+              )}
+              {desktopMatch && (
+                <LinkRow to="/settings/desktop" icon={<Monitor size={20} />} title="Desktop" value={DESKTOP_DETAIL} />
+              )}
+            </Card>
+          </>
         )}
 
         {q && !anyMatch && (

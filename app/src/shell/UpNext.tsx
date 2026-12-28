@@ -1,10 +1,11 @@
-﻿import { party, useParty } from '@/party/listenTogether';
+import { party, useParty } from '@/party/listenTogether';
 import { Infinity as InfinityIcon, MoreHorizontal, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import { desktop, useBitPerfectBypass } from '@/desktop';
 import { Artwork } from '@/components/music/Artwork';
 import { formatDuration } from '@/components/music/links';
+import { isSoundCloudKey } from '@/data/soundcloud/api';
 import { autoplaySectionStart, upcomingUserQueueIndices, type QueueEntry } from '@/playback/queue/timeline';
 import { useTurnOnAutomix } from '@/shell/AutomixWarning';
 import { CROSSFADE_CHOICES, usePlayer } from '@/state/player';
@@ -332,6 +333,14 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
   const upcoming = queue.map((entry, at) => ({ entry, at })).filter(({ at }) => at > index);
   const beforeAutoplay = upcoming.filter(({ at }) => at < autoplayAt);
   const afterAutoplay = upcoming.filter(({ at }) => at >= autoplayAt);
+  const hasScAutoplay = afterAutoplay.some(({ entry }) => isSoundCloudKey(entry.track.videoId));
+  const hasYtAutoplay = afterAutoplay.some(({ entry }) => !isSoundCloudKey(entry.track.videoId));
+  const autoplayNote =
+    hasScAutoplay && !hasYtAutoplay
+      ? 'Similar music, from SoundCloud’s related tracks.'
+      : !hasScAutoplay && hasYtAutoplay
+        ? 'Similar music, from YouTube Music’s radio.'
+        : 'Similar music, based on what’s playing.';
   const playingFrom = queue[index]?.source?.title;
 
   const rows = (items: typeof upcoming) =>
@@ -411,7 +420,7 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
               <h4 className="mx-2.5 mt-[18px] mb-0.5 flex items-center gap-1.5 type-callout-emphasized">
                 <InfinityIcon size={14} strokeWidth={2.4} /> AutoPlay
               </h4>
-              <p className="mx-2.5 mb-2 type-callout text-secondary">Similar music, from YouTube MusicΓÇÖs radio.</p>
+              <p className="mx-2.5 mb-2 type-callout text-secondary">{autoplayNote}</p>
               <ol className={list}>{rows(afterAutoplay)}</ol>
             </>
           )}

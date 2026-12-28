@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BackwardIcon,
   ForwardIcon,
@@ -295,7 +295,7 @@ export function PlayerBar() {
           }}
         >
           <FavoriteButton videoId={videoId} className={fadingFavorite} />
-          {track && <TrackMenu track={track} className={fading} placement="above-end" variant="now-playing" />}
+          {track && <TrackMenu track={track} className={fading} placement="above-end" anchorGap={22} variant="now-playing" />}
           {/* Always here: the panel itself says whether this track has lyrics, and from where. */}
           <button className={fading} aria-label="Lyrics" aria-pressed={sidePanel === 'lyrics'} onClick={() => toggleSidePanel('lyrics')}>
             {sidePanel === 'lyrics' ? <LyricsActiveIcon size={18} /> : <LyricsIcon size={18} />}

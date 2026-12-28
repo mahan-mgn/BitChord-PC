@@ -15,6 +15,48 @@ const variants = {
 /** Pure frosted-glass circular icon button shared by hero overlay controls. */
 export const overlayGlassButtonClass = `${base} ${variants.overlay}`;
 
+interface NavigationEntryLike {
+  url?: string | null;
+  index?: number;
+}
+
+interface NavigationApiLike {
+  canGoBack?: boolean;
+  currentEntry?: NavigationEntryLike | null;
+  entries?: () => NavigationEntryLike[];
+}
+
+function originKey(url: string): string | null {
+  try {
+    const { protocol, host } = new URL(url);
+    return `${protocol}//${host}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Checks whether stepping back stays inside the app. Prefers the Navigation
+ * API so a corrupted `history.state.idx` (e.g. `NaN`, where `NaN > 0` is false
+ * and `??` does not replace it) never forces Back to jump to `/home`.
+ */
+export function canNavigateBack(win: Window = window): boolean {
+  const nav = (win as Window & { navigation?: NavigationApiLike }).navigation;
+  if (nav && typeof nav.entries === 'function' && nav.currentEntry && typeof nav.currentEntry.index === 'number') {
+    const prev = nav.entries()[nav.currentEntry.index - 1];
+    if (!prev) return false;
+    if (!prev.url) return Boolean(nav.canGoBack);
+    const prevOrigin = originKey(prev.url);
+    const currentOrigin =
+      win.location.origin && win.location.origin !== 'null'
+        ? win.location.origin
+        : originKey(win.location.href);
+    return Boolean(prevOrigin && currentOrigin && prevOrigin === currentOrigin);
+  }
+  const index = (win.history.state as { idx?: unknown } | null)?.idx;
+  return typeof index === 'number' && Number.isFinite(index) && index > 0;
+}
+
 /**
  * The chevron at the top of a detail page. It steps back through the history
  * it came from, and falls back to `fallback` when the page was opened directly
@@ -39,8 +81,7 @@ export function BackButton({
       aria-label={label}
       title={label}
       onClick={() => {
-        const index = (window.history.state as { idx?: number } | null)?.idx ?? 0;
-        if (index > 0) navigate(-1);
+        if (canNavigateBack()) navigate(-1);
         else navigate(fallback);
       }}
     >

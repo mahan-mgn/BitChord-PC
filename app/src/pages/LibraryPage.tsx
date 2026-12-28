@@ -1,11 +1,14 @@
-import { Plus } from 'lucide-react';
+import { Plus, Shuffle } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router';
 import { useAddons } from '@/addons/store';
 import { Dialog, DialogButton, dialogField } from '@/components/Dialog';
 import { PageHeader } from '@/components/PageHeader';
+import { PlayIcon } from '@/components/icons/Transport';
 import { CatalogSwitcher } from '@/components/music/CatalogSwitcher';
+import { detailButton } from '@/components/music/DetailHeader';
 import { CircleLockup, SquareLockup, VideoLockup } from '@/components/music/Lockups';
+import { playList, shuffleList } from '@/components/music/play';
 import { SoundCloudAccountBanner } from '@/components/music/SoundCloudAccountBanner';
 import { EmptyState, LoadError, LoadMoreError, LoadMoreFooter, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
@@ -280,12 +283,32 @@ function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
       .flatMap((p) => p.tracks ?? [])
       .filter((t) => !seenTracks.has(t.id) && seenTracks.add(t.id))
       .map((t, i) => soundCloudTrackToTrack(t, i + 1));
+    const source = { title, type: 'playlist' as const, id: 'soundcloud:likes' };
+    const context = { source };
     return (
       <>
-        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+        <PageHeader
+          title={title}
+          right={
+            <div className="flex items-center gap-2">
+              {tracks.length > 0 && (
+                <>
+                  <button className={detailButton.circle} aria-label="Shuffle" onClick={() => shuffleList(tracks, context)}>
+                    <Shuffle size={17} strokeWidth={2} />
+                  </button>
+                  <button className={detailButton.pill} onClick={() => playList(tracks, 0, context)}>
+                    <PlayIcon size={17} />
+                    <span>Play</span>
+                  </button>
+                </>
+              )}
+              <CatalogSwitcher className="sm:hidden" />
+            </div>
+          }
+        />
         {tracks.length > 0 ? (
           <div className={seeAllTracks}>
-            <TrackList tracks={tracks} variant="playlist" source={{ title, type: 'playlist', id: 'soundcloud:likes' }} />
+            <TrackList tracks={tracks} variant="playlist" source={source} />
             <LoadMoreFooter
               hasNextPage={liked.hasNextPage}
               isFetchingNextPage={liked.isFetchingNextPage}
@@ -322,18 +345,22 @@ function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
           <EmptyState title="Your Stream is empty" detail="Follow SoundCloud artists to see their latest uploads and reposts here." />
         )}
         {grid.length > 0 && (
-          <ul className={seeAllGrid}>
-            {grid.map((item) => (
-              <li key={item.id}>
-                <SquareLockup item={item} />
-              </li>
-            ))}
-          </ul>
+          <section className="mt-6" aria-label="Playlists & Sets">
+            <h2 className="mx-(--body-gutter) mb-3 type-title-2-emphasized">Playlists &amp; Sets</h2>
+            <ul className="mx-(--body-gutter) grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-x-5 gap-y-6 min-[1260px]:grid-cols-5 min-[1580px]:grid-cols-6">
+              {grid.map((item) => (
+                <li key={item.id}>
+                  <SquareLockup item={item} />
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
         {tracks.length > 0 && (
-          <div className={seeAllTracks}>
+          <section className={grid.length > 0 ? 'mt-8' : 'mt-5'} aria-label="Tracks">
+            {grid.length > 0 && <h2 className="mx-(--body-gutter) mb-2 type-title-2-emphasized">Tracks</h2>}
             <TrackList tracks={tracks} variant="playlist" source={{ title, type: 'library', id: 'sc:stream' }} />
-          </div>
+          </section>
         )}
         {(grid.length > 0 || tracks.length > 0) && (
           <LoadMoreFooter

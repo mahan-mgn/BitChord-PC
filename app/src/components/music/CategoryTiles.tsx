@@ -89,7 +89,6 @@ function CategoryTile({ category }: { category: Category }) {
               alt=""
               // As with Artwork: googleusercontent throttles by Referer.
               referrerPolicy="no-referrer"
-              loading="lazy"
               decoding="async"
               draggable={false}
               onLoad={() => setLoaded(true)}
@@ -116,14 +115,14 @@ function CategoryTile({ category }: { category: Category }) {
             />
             <span
               aria-hidden="true"
-              className="absolute inset-x-0 bottom-0 h-3/5 bg-[linear-gradient(to_top,rgba(0,0,0,0.45),transparent)]"
+              className="absolute inset-x-0 bottom-0 h-3/4 bg-[linear-gradient(to_top,rgba(0,0,0,0.74)_0%,rgba(0,0,0,0.34)_52%,transparent_100%)]"
               style={fade}
             />
           </>
         )}
         {/* The solid stripe down the left, as on the phone. */}
         <span aria-hidden="true" className="absolute inset-y-0 left-0 w-2.5" style={{ background: 'var(--tile-color)' }} />
-        <span className="relative type-title-2-emphasized [text-shadow:0_1px_8px_#0000004d]">{category.title}</span>
+        <span className="relative type-title-2-emphasized [text-shadow:0_1px_10px_rgba(0,0,0,0.65)]">{category.title}</span>
       </PrefetchLink>
     </li>
   );

@@ -82,7 +82,7 @@ const GENRE_BY_ID = new Map<string, SoundCloudGenreSpec>(
 export function findSoundCloudGenreSpec(id: string): SoundCloudGenreSpec {
   const exact = GENRE_BY_ID.get(id);
   if (exact) return exact;
-  const byUrn = [...SOUNDCLOUD_CHART_SPECS, ...SOUNDCLOUD_GENRE_SPECS].find((g) => g.genreUrn === id);
+  const byUrn = [...SOUNDCLOUD_GENRE_SPECS, ...SOUNDCLOUD_CHART_SPECS].find((g) => g.genreUrn === id);
   if (byUrn) return byUrn;
   return {
     id,

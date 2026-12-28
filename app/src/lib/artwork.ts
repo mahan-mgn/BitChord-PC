@@ -9,11 +9,19 @@ export const HIGHEST_SQUARE_SIZE = SQUARE_SIZES[SQUARE_SIZES.length - 1]!;
 
 const RESIZABLE = /googleusercontent\.com|ggpht\.com/;
 const SNDCDN_HOST = /sndcdn\.com/;
-const SNDCDN_SIZE_TOKEN = /-(?:mini|tiny|small|badge|large|t67x67|t200x200|t300x300)\.(jpg|jpeg|png|webp)(\?.*)?$/i;
+const SNDCDN_SIZE_TOKEN = /-(?:mini|tiny|small|badge|large|t67x67|t120x120|t200x200|t300x300|t500x500|original)\.(jpg|jpeg|png|webp)(\?.*)?$/i;
+
+function soundCloudSizeToken(px: number): string {
+  if (px <= 100) return 'large';
+  if (px <= 200) return 't200x200';
+  if (px <= 300) return 't300x300';
+  return 't500x500';
+}
 
 function upgradeSoundCloudArtwork(url: string, px: number): string {
-  if (!SNDCDN_HOST.test(url) || px < 300) return url;
-  return url.replace(SNDCDN_SIZE_TOKEN, '-t500x500.$1$2').replace(/^http:\/\//i, 'https://');
+  if (!SNDCDN_HOST.test(url)) return url;
+  const token = soundCloudSizeToken(px);
+  return url.replace(SNDCDN_SIZE_TOKEN, `-${token}.$1$2`).replace(/^http:\/\//i, 'https://');
 }
 
 /**

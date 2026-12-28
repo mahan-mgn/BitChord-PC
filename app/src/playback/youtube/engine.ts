@@ -504,7 +504,13 @@ export class YouTubeEngine {
           const fallback = await this.resolveSoundCloudPreviewFallback(player, videoId, meta, startSec, autoplay, generation);
           if (fallback) return fallback;
         }
-        if (!resolved) throw new UnplayableError('The addon has no stream for this track');
+        if (!resolved) {
+          throw new UnplayableError(
+            isSoundCloudKey(videoId)
+              ? 'Couldn’t load this SoundCloud stream'
+              : 'The addon has no stream for this track',
+          );
+        }
         return await this.startAddonStream(player, videoId, resolved, meta, startSec, autoplay, generation, allowExclusive);
       }
       // A YouTube Music track: its addon copy is looked for from the start
@@ -1402,7 +1408,13 @@ export class YouTubeEngine {
         this.addonPlaying = null;
         if (picked) {
           void this.stop();
-          this.onFatal(playing.key, 'The addon has no stream for this track', false);
+          this.onFatal(
+            playing.key,
+            isSoundCloudKey(playing.key)
+              ? 'SoundCloud stream interrupted. Try again.'
+              : 'The addon has no stream for this track',
+            false,
+          );
           return;
         }
         fallbackToYouTube();

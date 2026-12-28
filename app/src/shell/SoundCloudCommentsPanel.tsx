@@ -3,7 +3,7 @@ import { Loader2, MessageSquare, Send } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { fetchSoundCloudComments } from '@/data/soundcloud/api';
 import { usePostSoundCloudComment, useSoundCloudComments } from '@/data/soundcloud/queries';
-import { useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
+import { useSoundCloudAuth } from '@/extension/useSoundCloudAuth';
 import { getPlayhead, usePlayer } from '@/state/player';
 import { toast } from '@/state/toast';
 import { clock } from './useScrubber';
@@ -31,6 +31,7 @@ export function SoundCloudCommentsPanel({
   canSeek = true,
   onSeek,
   surface = 'dark',
+  showComposer = !compact,
 }: {
   trackId: string;
   compact?: boolean;
@@ -38,6 +39,8 @@ export function SoundCloudCommentsPanel({
   onSeek?: (seconds: number) => void;
   /** `'dark'` for frosted-dark overlays (FullScreenPlayer, SongInfoDialog); `'theme'` for normal pages. */
   surface?: 'dark' | 'theme';
+  /** Show the comment input form when signed in to SoundCloud. Defaults to `!compact`. */
+  showComposer?: boolean;
 }) {
   const themed = surface === 'theme';
   const tone = {
@@ -61,6 +64,13 @@ export function SoundCloudCommentsPanel({
     relDate: themed ? 'text-tertiary' : 'text-white/40',
     body: themed ? 'text-primary/90' : 'text-white/82',
     loadMore: themed ? 'bg-quaternary text-primary hover:bg-tertiary/35' : 'bg-white/10 text-white/85 hover:bg-white/16',
+    composerBorder: themed ? 'border-divider' : 'border-white/12',
+    composerCounter: themed ? 'text-tertiary' : 'text-white/40',
+    composerTimeOn: themed ? 'bg-[#ff5500]/16 text-[#ff5500] hover:bg-[#ff5500]/26' : 'bg-[#ff5500]/28 text-[#ff9b66] hover:bg-[#ff5500]/40',
+    composerTimeOff: themed ? 'bg-quaternary text-secondary hover:text-primary' : 'bg-white/10 text-white/55 hover:bg-white/18',
+    composerInput: themed
+      ? 'border-divider bg-quinary text-primary placeholder:text-tertiary focus:border-[#ff5500]/60'
+      : 'border-white/12 bg-white/[0.08] text-white placeholder:text-white/45 focus:border-[#ff5500]/60',
   };
   const { data, isPending, isError, refetch } = useSoundCloudComments(trackId, 60, Boolean(trackId));
   const [extraComments, setExtraComments] = useState<SoundCloudComment[]>([]);
@@ -70,7 +80,9 @@ export function SoundCloudCommentsPanel({
   const [playheadSec, setPlayheadSec] = useState<number>(() => getPlayhead()?.sec ?? 0);
   const [draft, setDraft] = useState('');
   const [includeTimestamp, setIncludeTimestamp] = useState(true);
-  const scSignedIn = useSoundCloudSignedIn();
+  const scAuth = useSoundCloudAuth();
+  const scSessionExpired = scAuth.state === 'ready' && Boolean(scAuth.auth.problem && /session expired/i.test(scAuth.auth.problem));
+  const scSignedIn = scAuth.state === 'ready' && scAuth.auth.signedIn && !scSessionExpired;
   const postComment = usePostSoundCloudComment();
   const seek = usePlayer((s) => s.seek);
 
@@ -80,12 +92,12 @@ export function SoundCloudCommentsPanel({
   }, [trackId, data?.nextHref]);
 
   useEffect(() => {
-    if (!canSeek || compact) return;
+    if (!canSeek || (compact && !showComposer)) return;
     const update = () => setPlayheadSec(getPlayhead()?.sec ?? 0);
     update();
     const id = setInterval(update, 800);
     return () => clearInterval(id);
-  }, [canSeek, compact]);
+  }, [canSeek, compact, showComposer]);
 
   const allComments = useMemo(() => {
     const base = data?.comments ?? [];
@@ -129,8 +141,8 @@ export function SoundCloudCommentsPanel({
     e.preventDefault();
     const text = draft.trim();
     if (!text || postComment.isPending || !scSignedIn) return;
-    const currentSec = getPlayhead()?.sec ?? playheadSec;
-    const timestampMs = includeTimestamp && currentSec >= 0 ? Math.round(currentSec * 1000) : null;
+    const currentSec = canSeek ? (getPlayhead()?.sec ?? playheadSec) : -1;
+    const timestampMs = canSeek && includeTimestamp && currentSec >= 0 ? Math.round(currentSec * 1000) : null;
     postComment.mutate(
       { trackId, body: text, timestampMs },
       {
@@ -252,7 +264,7 @@ export function SoundCloudCommentsPanel({
                     )}
                     {relDate && <span className={`ml-auto text-[10px] ${tone.relDate}`}>{relDate}</span>}
                   </div>
-                  <p className={`mt-0.5 text-[12.5px] leading-[17px] break-words ${tone.body}`}>{comment.body}</p>
+                  <p dir="auto" className={`mt-0.5 text-start text-[12.5px] leading-[17px] break-words ${tone.body}`}>{comment.body}</p>
                 </div>
               </div>
             );
@@ -270,32 +282,33 @@ export function SoundCloudCommentsPanel({
           )}
         </div>
       )}
-      {!compact && scSignedIn && (
-        <form onSubmit={handleSubmit} className="mt-3 flex shrink-0 flex-col gap-1.5 border-t border-white/12 pt-3">
+      {showComposer && scSignedIn && (
+        <form onSubmit={handleSubmit} className={`mt-3 flex shrink-0 flex-col gap-1.5 border-t pt-3 ${tone.composerBorder}`}>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              aria-pressed={includeTimestamp}
-              onClick={() => setIncludeTimestamp((v) => !v)}
-              title="Toggle posting at the current playback time"
-              className={`shrink-0 rounded-pill px-2 py-0.5 text-[10.5px] font-semibold tabular-nums transition-colors ${
-                includeTimestamp
-                  ? 'bg-[#ff5500]/28 text-[#ff9b66] hover:bg-[#ff5500]/40'
-                  : 'bg-white/10 text-white/55 hover:bg-white/18'
-              }`}
-            >
-              {includeTimestamp ? `at ${clock(playheadSec)}` : 'No timestamp'}
-            </button>
-            <span className="ml-auto text-[10px] text-white/40">{draft.length}/1000</span>
+            {canSeek && (
+              <button
+                type="button"
+                aria-pressed={includeTimestamp}
+                onClick={() => setIncludeTimestamp((v) => !v)}
+                title="Toggle posting at the current playback time"
+                className={`shrink-0 rounded-pill px-2 py-0.5 text-[10.5px] font-semibold tabular-nums transition-colors ${
+                  includeTimestamp ? tone.composerTimeOn : tone.composerTimeOff
+                }`}
+              >
+                {includeTimestamp ? `at ${clock(playheadSec)}` : 'No timestamp'}
+              </button>
+            )}
+            <span className={`ml-auto text-[10px] ${tone.composerCounter}`}>{draft.length}/1000</span>
           </div>
           <div className="flex items-center gap-2">
             <input
               type="text"
+              dir="auto"
               value={draft}
               maxLength={1000}
               onChange={(e) => setDraft(e.currentTarget.value)}
               placeholder="Write a comment…"
-              className="min-w-0 flex-1 rounded-pill border border-white/12 bg-white/[0.08] px-3.5 py-2 text-[12.5px] text-white placeholder:text-white/45 focus:border-[#ff5500]/60 focus:outline-none"
+              className={`min-w-0 flex-1 rounded-pill border px-3.5 py-2 text-[12.5px] focus:outline-none ${tone.composerInput}`}
             />
             <button
               type="submit"
