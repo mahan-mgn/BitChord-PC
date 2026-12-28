@@ -15,6 +15,54 @@ export function SoundCloudAccountBanner({ showLikedLink = true }: { showLikedLin
   if (auth.state !== 'ready') return null;
 
   const state = auth.auth;
+  const sessionExpired = Boolean(state.problem && /session expired/i.test(state.problem));
+  if (state.signedIn && sessionExpired) {
+    return (
+      <div className="mx-(--body-gutter) mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3">
+        <div className="flex min-w-0 items-center gap-3">
+          {state.user?.avatarUrl ? (
+            <img src={state.user.avatarUrl} alt="" className="size-10 rounded-full object-cover opacity-75" />
+          ) : (
+            <span className="grid size-10 place-items-center rounded-full bg-[#ff5500]/75 font-semibold text-white">SC</span>
+          )}
+          <div className="min-w-0">
+            <div className="truncate type-body-emphasized text-primary">
+              {state.user?.name ?? 'SoundCloud Account'} · Session expired
+            </div>
+            <div className="type-caption-1 text-secondary">
+              Sign in again to restore Liked Tracks, Stream, Reposts, Following and playlists.
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className={stateStyles.button}
+            disabled={connect.isPending || retry.isPending}
+            onClick={openSoundCloudSignIn}
+          >
+            Sign In
+          </button>
+          <button
+            type="button"
+            className="rounded-pill border border-quaternary px-3 py-1.5 type-callout text-secondary hover:bg-quaternary hover:text-primary"
+            disabled={connect.isPending || retry.isPending}
+            onClick={() => retry.mutate()}
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            className="rounded-pill border border-quaternary px-3 py-1.5 type-callout text-secondary hover:bg-quaternary hover:text-primary"
+            disabled={connect.isPending}
+            onClick={() => connect.mutate(false)}
+          >
+            Disconnect
+          </button>
+        </div>
+      </div>
+    );
+  }
   if (state.signedIn) {
     const profilePath = state.user?.id ? `/soundcloud/artist/${encodeURIComponent(state.user.id)}` : null;
     return (

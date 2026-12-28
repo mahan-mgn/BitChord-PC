@@ -57,8 +57,16 @@ export interface WebRequestResponse {
 }
 
 export type WebRequestExecutor = (request: WebRequestInput) => Promise<WebRequestResponse | null>;
+export type SessionRefresher = (staleToken: string | null) => Promise<string | null>;
 
 let webRequestExecutor: WebRequestExecutor | null = null;
+let sessionRefresher: SessionRefresher | null = null;
+let refreshInFlight: Promise<string | null> | null = null;
+let refreshCooldownUntilMs = 0;
+
+const TOKEN_REFRESH_BUFFER_MS = 10 * 60_000;
+const TOKEN_BACKGROUND_BUFFER_MS = 2 * 60 * 60_000;
+const REFRESH_COOLDOWN_MS = 5 * 60_000;
 
 /**
  * Registers an optional browser-page executor (used by the desktop app) so
@@ -67,6 +75,80 @@ let webRequestExecutor: WebRequestExecutor | null = null;
  */
 export function setWebRequestExecutor(executor: WebRequestExecutor | null): void {
   webRequestExecutor = executor;
+}
+
+/**
+ * Registers an optional session refresher (used by the desktop app) that lets
+ * SoundCloud's own first-party web session rotate an expiring `oauth_token` JWT.
+ */
+export function setSessionRefresher(refresher: SessionRefresher | null): void {
+  sessionRefresher = refresher;
+  refreshCooldownUntilMs = 0;
+  refreshInFlight = null;
+}
+
+function decodeBase64Url(input: string): string | null {
+  try {
+    const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+    if (typeof atob === 'function') return atob(padded);
+    return Buffer.from(padded, 'base64').toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the standard `exp` claim from a JWT access token in milliseconds, or `null` for opaque tokens. */
+export function parseJwtExpiryMs(rawToken: string | null | undefined): number | null {
+  const token = normalizeOAuthToken(rawToken);
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[1]) return null;
+  const decoded = decodeBase64Url(parts[1]);
+  if (!decoded) return null;
+  try {
+    const payload = JSON.parse(decoded) as { exp?: unknown };
+    return typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isTokenExpiredOrExpiring(
+  rawToken: string | null | undefined,
+  bufferMs = TOKEN_REFRESH_BUFFER_MS,
+): boolean {
+  const expMs = parseJwtExpiryMs(rawToken);
+  if (expMs === null) return false;
+  return expMs - bufferMs <= Date.now();
+}
+
+async function tryRefreshSession(staleToken: string | null, bypassCooldown = false): Promise<string | null> {
+  if (!sessionRefresher) return null;
+  if (!bypassCooldown && Date.now() < refreshCooldownUntilMs) return null;
+  if (refreshInFlight) return refreshInFlight;
+
+  const refresher = sessionRefresher;
+  refreshInFlight = (async () => {
+    try {
+      const candidate = normalizeOAuthToken(await refresher(staleToken));
+      if (!candidate || candidate === staleToken || isTokenExpiredOrExpiring(candidate, 0)) {
+        refreshCooldownUntilMs = Date.now() + REFRESH_COOLDOWN_MS;
+        return null;
+      }
+      refreshCooldownUntilMs = 0;
+      await saveToken(candidate);
+      invalidateSession();
+      return candidate;
+    } catch {
+      refreshCooldownUntilMs = Date.now() + REFRESH_COOLDOWN_MS;
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+
+  return refreshInFlight;
 }
 
 interface RawUser {
@@ -457,7 +539,8 @@ async function oauthCookie(): Promise<string | null> {
   return null;
 }
 
-async function effectiveToken(): Promise<string | null> {
+async function effectiveToken(allowRefresh = true): Promise<string | null> {
+  let token: string | null = null;
   const cookieToken = await oauthCookie();
   if (cookieToken) {
     const saved = await readSavedToken();
@@ -468,9 +551,26 @@ async function effectiveToken(): Promise<string | null> {
         await saveUser(null);
       }
     }
-    return cookieToken;
+    token = cookieToken;
+  } else {
+    token = await readSavedToken();
   }
-  return readSavedToken();
+
+  if (allowRefresh && token && sessionRefresher && isTokenExpiredOrExpiring(token)) {
+    const refreshed = await tryRefreshSession(token);
+    if (refreshed) return refreshed;
+  }
+  return token;
+}
+
+/** Proactively refreshes the saved SoundCloud JWT when it is close to expiring. */
+export async function refreshTokenIfExpiringSoon(bufferMs = TOKEN_BACKGROUND_BUFFER_MS): Promise<boolean> {
+  const connected = await readStoredFlag(STORAGE_CONNECTED, true);
+  if (!connected || !sessionRefresher) return false;
+  const current = await effectiveToken(false);
+  if (!current || !isTokenExpiredOrExpiring(current, bufferMs)) return false;
+  const refreshed = await tryRefreshSession(current);
+  return Boolean(refreshed);
 }
 
 export async function clearStaleSessionCookie(): Promise<void> {
@@ -673,6 +773,14 @@ async function apiRequest<T>(
         if (challengeUrl) throw new SoundCloudChallengeError(msg, challengeUrl);
         throw new Error(msg);
       }
+      if (status === 401 && withAuth && token && sessionRefresher) {
+        const refreshed = await tryRefreshSession(token);
+        if (refreshed) {
+          token = refreshed;
+          lastAuthStatus = null;
+          continue;
+        }
+      }
       lastAuthStatus = status;
       continue;
     }
@@ -697,6 +805,18 @@ async function apiGet<T>(pathOrUrl: string, params: Record<string, string | numb
   return apiRequest<T>('GET', pathOrUrl, params, withAuth);
 }
 
+/** Tries authenticated GET first for private/personalized access, falling back to anonymous `client_id` on 401. */
+async function apiGetPublic<T>(pathOrUrl: string, params: Record<string, string | number | undefined> = {}): Promise<T> {
+  try {
+    return await apiGet<T>(pathOrUrl, params, true);
+  } catch (error) {
+    if (error instanceof SoundCloudAuthError) {
+      return apiGet<T>(pathOrUrl, params, false);
+    }
+    throw error;
+  }
+}
+
 async function hydrateTracks(rawTracks: RawTrack[]): Promise<SoundCloudTrack[]> {
   const missingIds = [
     ...new Set(
@@ -709,7 +829,7 @@ async function hydrateTracks(rawTracks: RawTrack[]): Promise<SoundCloudTrack[]> 
   const hydratedMap = new Map<string, RawTrack>();
   for (let i = 0; i < missingIds.length; i += 50) {
     const batch = missingIds.slice(i, i + 50);
-    const list = await apiGet<RawTrack[]>('/tracks', { ids: batch.join(',') }, true).catch(() => []);
+    const list = await apiGetPublic<RawTrack[]>('/tracks', { ids: batch.join(',') }).catch(() => []);
     for (const item of list) {
       if (item.id != null) hydratedMap.set(String(item.id), item);
     }
@@ -735,7 +855,7 @@ export async function authState(): Promise<SoundCloudAuthState> {
     cachedUser = undefined;
     return { browserSignedIn: false, connected: false, signedIn: false, user: null, problem: null };
   }
-  if (cachedUser) {
+  if (cachedUser && !isTokenExpiredOrExpiring(token, 0)) {
     return { browserSignedIn: true, connected: true, signedIn: true, user: cachedUser, problem: null };
   }
   try {
@@ -749,7 +869,8 @@ export async function authState(): Promise<SoundCloudAuthState> {
     const problem = error instanceof Error ? error.message : String(error);
     const fallbackUser = await readSavedUser();
     if (fallbackUser) {
-      cachedUser = fallbackUser;
+      // Do not populate `cachedUser` on failure so `problem` stays visible to the UI
+      // until `/me` actually succeeds again.
       return { browserSignedIn: true, connected: true, signedIn: true, user: fallbackUser, problem };
     }
     return { browserSignedIn: true, connected: true, signedIn: false, user: null, problem };
@@ -781,28 +902,27 @@ export async function search(
   if (!q) return { tracks: [], albums: [], playlists: [], users: [] };
 
   const fetchTracks = () =>
-    apiGet<{ collection?: RawTrack[] }>('/search/tracks', { q, limit, offset }, true).then((r) =>
+    apiGetPublic<{ collection?: RawTrack[] }>('/search/tracks', { q, limit, offset }).then((r) =>
       (r.collection ?? []).map(mapTrack).filter((t): t is SoundCloudTrack => t !== null),
     );
   const fetchAlbums = () =>
-    apiGet<{ collection?: RawPlaylist[] }>('/search/albums', { q, limit: Math.min(limit, 15), offset }, true).then((r) =>
+    apiGetPublic<{ collection?: RawPlaylist[] }>('/search/albums', { q, limit: Math.min(limit, 15), offset }).then((r) =>
       (r.collection ?? [])
         .map((p) => mapPlaylist(p, false))
         .filter((p): p is SoundCloudPlaylist => p !== null)
         .map((p) => ({ ...p, isAlbum: true })),
     );
   const fetchPlaylists = () =>
-    apiGet<{ collection?: RawPlaylist[] }>(
+    apiGetPublic<{ collection?: RawPlaylist[] }>(
       '/search/playlists_without_albums',
       { q, limit: Math.min(limit, 15), offset },
-      true,
     )
-      .catch(() => apiGet<{ collection?: RawPlaylist[] }>('/search/playlists', { q, limit: Math.min(limit, 15), offset }, true))
+      .catch(() => apiGetPublic<{ collection?: RawPlaylist[] }>('/search/playlists', { q, limit: Math.min(limit, 15), offset }))
       .then((r) =>
         (r.collection ?? []).map((p) => mapPlaylist(p, false)).filter((p): p is SoundCloudPlaylist => p !== null),
       );
   const fetchUsers = () =>
-    apiGet<{ collection?: RawUser[] }>('/search/users', { q, limit: Math.min(limit, 15), offset }, true).then((r) =>
+    apiGetPublic<{ collection?: RawUser[] }>('/search/users', { q, limit: Math.min(limit, 15), offset }).then((r) =>
       (r.collection ?? []).map(mapUser).filter((u) => Boolean(u.id)),
     );
 
@@ -811,13 +931,18 @@ export async function search(
   if (kind === 'playlists') return { tracks: [], albums: [], playlists: await fetchPlaylists(), users: [] };
   if (kind === 'users') return { tracks: [], albums: [], playlists: [], users: await fetchUsers() };
 
-  const [tracks, albums, playlistsList, users] = await Promise.all([
-    fetchTracks().catch(() => [] as SoundCloudTrack[]),
-    fetchAlbums().catch(() => [] as SoundCloudPlaylist[]),
-    fetchPlaylists().catch(() => [] as SoundCloudPlaylist[]),
-    fetchUsers().catch(() => [] as SoundCloudUser[]),
-  ]);
-  return { tracks, albums, playlists: playlistsList, users };
+  const settled = await Promise.allSettled([fetchTracks(), fetchAlbums(), fetchPlaylists(), fetchUsers()]);
+  const allFailed = settled.every((r) => r.status === 'rejected');
+  if (allFailed) {
+    throw (settled.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason ??
+      new Error('SoundCloud search failed'));
+  }
+  return {
+    tracks: settled[0].status === 'fulfilled' ? settled[0].value : [],
+    albums: settled[1].status === 'fulfilled' ? settled[1].value : [],
+    playlists: settled[2].status === 'fulfilled' ? settled[2].value : [],
+    users: settled[3].status === 'fulfilled' ? settled[3].value : [],
+  };
 }
 
 export async function suggestions(query: string, limit = 8): Promise<string[]> {
@@ -893,17 +1018,16 @@ function metaForTranscoding(t: RawTranscoding): { transport: 'hls' | null; codec
 }
 
 export async function stream(trackId: string, format: SoundCloudStreamFormat = 'auto'): Promise<SoundCloudStream | null> {
-  const raw = await apiGet<RawTrack>(`/tracks/${encodeURIComponent(trackId)}`, {}, true);
+  const raw = await apiGetPublic<RawTrack>(`/tracks/${encodeURIComponent(trackId)}`);
   const transcodings = (raw.media?.transcodings ?? [])
     .filter((t) => Boolean(t.url) && (t.format?.protocol === 'hls' || t.format?.protocol === 'progressive'))
     .sort((a, b) => rankTranscoding(b, format) - rankTranscoding(a, format));
 
   for (const t of transcodings) {
     try {
-      const answered = await apiGet<{ url?: string }>(
+      const answered = await apiGetPublic<{ url?: string }>(
         t.url!,
         raw.track_authorization ? { track_authorization: raw.track_authorization } : {},
-        true,
       );
       if (!answered.url) continue;
       const meta = metaForTranscoding(t);
@@ -982,7 +1106,7 @@ export async function playlist(
         title: 'Liked Tracks',
         owner: auth.user.name,
         ownerId: auth.user.id,
-        artworkUrl: tracks.find((t) => t.artworkUrl)?.artworkUrl ?? auth.user.avatarUrl ?? null,
+        artworkUrl: auth.user.avatarUrl ?? tracks.find((t) => t.artworkUrl)?.artworkUrl ?? null,
         trackCount: tracks.length,
         permalinkUrl: 'https://soundcloud.com/you/likes',
         isAlbum: false,
@@ -1009,7 +1133,7 @@ export async function playlist(
       title: 'Liked Tracks',
       owner: auth.user.name,
       ownerId: auth.user.id,
-      artworkUrl: tracks.find((t) => t.artworkUrl)?.artworkUrl ?? auth.user.avatarUrl ?? null,
+      artworkUrl: auth.user.avatarUrl ?? tracks.find((t) => t.artworkUrl)?.artworkUrl ?? null,
       trackCount: tracks.length,
       permalinkUrl: 'https://soundcloud.com/you/likes',
       isAlbum: false,
@@ -1020,7 +1144,7 @@ export async function playlist(
   const path = isSystemPlaylistId(playlistId)
     ? `/system-playlists/${encodeURIComponent(playlistId)}`
     : `/playlists/${encodeURIComponent(playlistId)}`;
-  const raw = await apiGet<RawPlaylist>(path, {}, true);
+  const raw = await apiGetPublic<RawPlaylist>(path);
   const tracks = await hydrateTracks(raw.tracks ?? []);
   const mapped = mapPlaylist({ ...raw, tracks: [] }, false);
   if (!mapped) throw new Error('Playlist not found');
@@ -1077,15 +1201,25 @@ export async function user(userId: string): Promise<{
   repostedPlaylists: SoundCloudPlaylist[];
 }> {
   const encodedId = encodeURIComponent(userId);
+  const fetchPublicPaged = async <T,>(path: string, maxPages: number): Promise<T[]> => {
+    try {
+      return await fetchPaged<T>(path, {}, true, maxPages);
+    } catch (error) {
+      if (error instanceof SoundCloudAuthError) {
+        return fetchPaged<T>(path, {}, false, maxPages);
+      }
+      throw error;
+    }
+  };
   const [rawUser, rawTopTracks, rawTracks, rawPlaylists, rawLikes, rawReposts] = await Promise.all([
-    apiGet<RawUser>(`/users/${encodedId}`, {}, true),
-    apiGet<{ collection?: RawTrack[] }>(`/users/${encodedId}/toptracks`, { limit: 25 }, true)
+    apiGetPublic<RawUser>(`/users/${encodedId}`),
+    apiGetPublic<{ collection?: RawTrack[] }>(`/users/${encodedId}/toptracks`, { limit: 25 })
       .then((r) => r.collection ?? [])
       .catch(() => [] as RawTrack[]),
-    fetchPaged<RawTrack>(`/users/${encodedId}/tracks`, {}, true, 10).catch(() => [] as RawTrack[]),
-    fetchPaged<RawPlaylist>(`/users/${encodedId}/playlists`, {}, true, 5).catch(() => [] as RawPlaylist[]),
-    fetchPaged<RawActivityEntry>(`/users/${encodedId}/likes`, {}, true, 1).catch(() => [] as RawActivityEntry[]),
-    fetchPaged<RawActivityEntry>(`/stream/users/${encodedId}/reposts`, {}, true, 1).catch(() => [] as RawActivityEntry[]),
+    fetchPublicPaged<RawTrack>(`/users/${encodedId}/tracks`, 10).catch(() => [] as RawTrack[]),
+    fetchPublicPaged<RawPlaylist>(`/users/${encodedId}/playlists`, 5).catch(() => [] as RawPlaylist[]),
+    fetchPublicPaged<RawActivityEntry>(`/users/${encodedId}/likes`, 1).catch(() => [] as RawActivityEntry[]),
+    fetchPublicPaged<RawActivityEntry>(`/stream/users/${encodedId}/reposts`, 1).catch(() => [] as RawActivityEntry[]),
   ]);
   const seenTop = new Set<string>();
   const topTracks = rawTopTracks
@@ -1126,7 +1260,7 @@ export async function user(userId: string): Promise<{
 }
 
 export async function resolve(targetUrl: string): Promise<SoundCloudResolved | null> {
-  const raw = await apiGet<RawTrack | RawPlaylist | RawUser>('/resolve', { url: targetUrl.trim() }, true);
+  const raw = await apiGetPublic<RawTrack | RawPlaylist | RawUser>('/resolve', { url: targetUrl.trim() });
   const kind = (raw as { kind?: string }).kind;
   if (kind === 'track') {
     const track = mapTrack(raw as RawTrack);
@@ -1240,9 +1374,10 @@ export async function selections(): Promise<SoundCloudSelection[]> {
 
   return (res.collection ?? [])
     .map((sel) => {
+      const seen = new Set<string>();
       const items = (sel.items?.collection ?? [])
         .map((p) => mapPlaylist(p, false))
-        .filter((p): p is SoundCloudPlaylist => p !== null);
+        .filter((p): p is SoundCloudPlaylist => p !== null && !seen.has(p.id) && Boolean(seen.add(p.id)));
       if (!sel.title || !items.length) return null;
       return {
         id: String(sel.id ?? sel.urn ?? sel.title),
@@ -1415,15 +1550,14 @@ export async function charts(
           linked_partitioning: 1,
         };
 
-  let res = await apiGet<RawChartCollection>('/search/tracks', searchParams, true).catch(() => null);
+  let res = await apiGetPublic<RawChartCollection>('/search/tracks', searchParams).catch(() => null);
   let tracks = dedupeChartTracks(res?.collection);
 
   if (!tracks.length && slug !== 'all-music') {
     const fallbackQuery = slug.replace(/[-_]/g, ' ');
-    res = await apiGet<RawChartCollection>(
+    res = await apiGetPublic<RawChartCollection>(
       '/search/tracks',
       { q: fallbackQuery, sort: 'popular', limit, offset, linked_partitioning: 1 },
-      true,
     ).catch(() => null);
     tracks = dedupeChartTracks(res?.collection);
   }
@@ -1642,7 +1776,7 @@ export async function relatedArtists(userId: string, limit = 16): Promise<SoundC
 }
 
 export async function trackDetails(trackId: string): Promise<SoundCloudTrack> {
-  const raw = await apiGet<RawTrack>(`/tracks/${encodeURIComponent(trackId)}`, {}, true);
+  const raw = await apiGetPublic<RawTrack>(`/tracks/${encodeURIComponent(trackId)}`);
   const mapped = mapTrack(raw);
   if (!mapped) throw new Error('Track not found');
   return mapped;
@@ -1918,7 +2052,7 @@ export async function setFollow(userId: string, follow: boolean): Promise<{ ok: 
   const ua = requestUserAgent();
   try {
     await apiRequest(
-      follow ? 'PUT' : 'DELETE',
+      follow ? 'POST' : 'DELETE',
       `/me/followings/${encodeURIComponent(userId)}`,
       follow ? (clientId) => ({ signature: computeFollowSignature(me.id, userId, clientId, ua) }) : {},
       true,

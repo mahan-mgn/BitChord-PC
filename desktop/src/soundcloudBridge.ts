@@ -1,7 +1,15 @@
 import { BrowserWindow, session } from 'electron';
-import type { WebRequestExecutor, WebRequestResponse } from '../../extension/lib/soundcloud';
+import { isTokenExpiredOrExpiring, type SessionRefresher, type WebRequestExecutor, type WebRequestResponse } from '../../extension/lib/soundcloud';
 
 const ORIGIN_URL = 'https://soundcloud.com/';
+const REFRESH_TIMEOUT_MS = 18_000;
+const SOUNDCLOUD_COOKIE_URLS = [
+  'https://soundcloud.com/',
+  'https://www.soundcloud.com/',
+  'https://secure.soundcloud.com/',
+];
+const CHALLENGE_HOST_RE = /(captcha-delivery\.com|datadome\.co)/i;
+const SIGNIN_PATH_RE = /^\/(signin|login|oauth2\/authorize)(\/|$)/i;
 const ALLOWED_API_HOST = 'api-v2.soundcloud.com';
 const PAGE_READY_TIMEOUT_MS = 20_000;
 const REQUEST_TIMEOUT_MS = 20_000;
@@ -118,6 +126,136 @@ async function ensureReady(): Promise<boolean> {
  * Never attempts to solve or bypass any verification challenge: any 401/403
  * response body is returned verbatim to the caller.
  */
+async function readFreshSoundCloudTokenCookie(staleToken: string | null): Promise<string | null> {
+  const jar = session.defaultSession.cookies;
+  for (const cookieUrl of SOUNDCLOUD_COOKIE_URLS) {
+    const cookies = (await jar.get({ url: cookieUrl, name: 'oauth_token' }).catch(() => [])) ?? [];
+    for (const c of cookies) {
+      const value = c.value?.trim().replace(/^"(.*)"$/, '$1').replace(/^OAuth\s+/i, '').trim() || '';
+      if (!value || value === staleToken) continue;
+      if (isTokenExpiredOrExpiring(value, 0)) continue;
+      return value;
+    }
+  }
+  return null;
+}
+
+/**
+ * Opens the hidden `https://soundcloud.com/` window sharing Electron's default
+ * session so SoundCloud's own web app can silently rotate an expiring
+ * `oauth_token` JWT using its long-lived browser session.
+ *
+ * Stops immediately and returns `null` if SoundCloud redirects to sign-in or
+ * serves a verification challenge (never attempts to solve or bypass checks).
+ */
+export const refreshSoundCloudSession: SessionRefresher = (staleToken) => {
+  const run = async (): Promise<string | null> => {
+    clearIdleTimer();
+    let pollTimer: NodeJS.Timeout | null = null;
+    let onCookieChanged: ((_event: Electron.Event, cookie: Electron.Cookie, _cause: string, removed: boolean) => void) | null = null;
+    try {
+      const alreadyFresh = await readFreshSoundCloudTokenCookie(staleToken);
+      if (alreadyFresh) return alreadyFresh;
+
+      if (!bridgeWin || bridgeWin.isDestroyed()) {
+        const win = new BrowserWindow({
+          show: false,
+          width: 1024,
+          height: 768,
+          webPreferences: {
+            session: session.defaultSession,
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            backgroundThrottling: false,
+          },
+        });
+        bridgeWin = win;
+        win.webContents.setAudioMuted(true);
+        win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        win.on('closed', () => {
+          if (bridgeWin === win) bridgeWin = null;
+          readyPromise = null;
+        });
+      }
+
+      const win = bridgeWin;
+      const freshToken = await new Promise<string | null>((resolve) => {
+        let settled = false;
+        const onNav = (_e: Electron.Event, url: string) => checkUrl(url);
+        const onFail = () => finish(null);
+        const onFinishLoad = () => {
+          checkUrl(win.webContents.getURL());
+          checkCookie();
+        };
+        const finish = (token: string | null) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          if (pollTimer) clearInterval(pollTimer);
+          if (onCookieChanged) session.defaultSession.cookies.removeListener('changed', onCookieChanged);
+          if (!win.isDestroyed()) {
+            win.webContents.removeListener('did-navigate', onNav);
+            win.webContents.removeListener('did-redirect-navigation', onNav);
+            win.webContents.removeListener('did-fail-load', onFail);
+            win.webContents.removeListener('did-finish-load', onFinishLoad);
+          }
+          resolve(token);
+        };
+        const timeout = setTimeout(() => finish(null), REFRESH_TIMEOUT_MS);
+
+        const checkCookie = () => {
+          void readFreshSoundCloudTokenCookie(staleToken).then((tok) => {
+            if (tok) finish(tok);
+          });
+        };
+
+        const checkUrl = (rawUrl: string) => {
+          if (!rawUrl) return;
+          try {
+            const parsed = new URL(rawUrl);
+            if (CHALLENGE_HOST_RE.test(parsed.hostname) || SIGNIN_PATH_RE.test(parsed.pathname)) {
+              finish(null);
+            }
+          } catch {
+            // Ignore non-URL navigation states.
+          }
+        };
+
+        onCookieChanged = (_event, cookie, _cause, removed) => {
+          if (removed) return;
+          if (cookie.name === 'oauth_token' && /(^|\.)soundcloud\.com$/i.test(cookie.domain ?? '')) {
+            checkCookie();
+          }
+        };
+        session.defaultSession.cookies.on('changed', onCookieChanged);
+        win.webContents.on('did-navigate', onNav);
+        win.webContents.on('did-redirect-navigation', onNav);
+        win.webContents.on('did-fail-load', onFail);
+        win.webContents.on('did-finish-load', onFinishLoad);
+
+        pollTimer = setInterval(checkCookie, 500);
+        void win.loadURL(ORIGIN_URL).catch(() => finish(null));
+      });
+
+      if (freshToken) {
+        await session.defaultSession.cookies.flushStore().catch(() => undefined);
+      }
+      return freshToken;
+    } catch {
+      return null;
+    } finally {
+      if (pollTimer) clearInterval(pollTimer);
+      if (onCookieChanged) session.defaultSession.cookies.removeListener('changed', onCookieChanged);
+      scheduleIdleDispose();
+    }
+  };
+
+  const next = queue.then(run, run);
+  queue = next.catch(() => undefined);
+  return next;
+};
+
 export const executeSoundCloudWebRequest: WebRequestExecutor = (request) => {
   const run = async (): Promise<WebRequestResponse | null> => {
     let parsed: URL;

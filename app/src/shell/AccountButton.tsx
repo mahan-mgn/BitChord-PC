@@ -124,21 +124,39 @@ function SoundCloudAccountButton() {
   }
 
   const user = auth.user;
+  const sessionExpired = Boolean(auth.problem && /session expired/i.test(auth.problem));
   return (
     <>
       <button
         className="flex w-full min-w-0 items-center gap-2 rounded-nav px-1 py-1.5 text-start type-body-reduced text-primary hover:bg-quinary aria-expanded:bg-quinary"
         aria-haspopup="menu"
         aria-expanded={anchor !== null}
+        title={sessionExpired ? 'SoundCloud session expired — sign in again' : undefined}
         onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}
       >
         <Avatar src={user.avatarUrl} name={user.name} size={24} />
-        <span className="min-w-0 flex-1 truncate">{user.name}</span>
+        <span className="min-w-0 flex-1 truncate">
+          {user.name}
+          {sessionExpired ? ' · Expired' : ''}
+        </span>
         <ChevronsUpDown size={14} strokeWidth={2} className="flex-none text-secondary" />
       </button>
       {anchor && (
         <Menu anchor={anchor} placement="above-start" onClose={close} label="SoundCloud Account">
-          <MenuHeader>@{user.handle}</MenuHeader>
+          <MenuHeader>{sessionExpired ? `@${user.handle} · Session expired` : `@${user.handle}`}</MenuHeader>
+          {sessionExpired && (
+            <>
+              <MenuItem
+                onSelect={() => {
+                  close();
+                  openSoundCloudSignIn();
+                }}
+              >
+                Sign in again
+              </MenuItem>
+              <MenuSeparator />
+            </>
+          )}
           <MenuItem
             onSelect={() => {
               close();

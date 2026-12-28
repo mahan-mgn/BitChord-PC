@@ -10,19 +10,24 @@ import {
   extractDataDomeChallengeUrl,
   followers,
   invalidateSession,
+  isTokenExpiredOrExpiring,
   libraryState,
+  parseJwtExpiryMs,
   playlist,
   playlists,
   postComment,
   rankTranscoding,
   recordPlay,
+  refreshTokenIfExpiringSoon,
   relatedArtists,
   renamePlaylist,
   reposts,
   resolve,
+  search,
   setFollow,
   setPlaylistLike,
   setPlaylistRepost,
+  setSessionRefresher,
   setTrackLike,
   setTrackRepost,
   setWebRequestExecutor,
@@ -31,6 +36,7 @@ import {
   streamFeed,
   trackDetails,
   updatePlaylistTracks,
+  user,
   userFollowings,
   waveform,
 } from '../../extension/lib/soundcloud';
@@ -75,6 +81,7 @@ describe('extension/lib/soundcloud', () => {
 
   afterEach(() => {
     setWebRequestExecutor(null);
+    setSessionRefresher(null);
     vi.restoreAllMocks();
     delete (globalThis as Record<string, unknown>).browser;
   });
@@ -90,7 +97,7 @@ describe('extension/lib/soundcloud', () => {
     expect(computeFollowSignature('122170088', '969015769', TEST_CLIENT_ID, 'CustomAgent/1.0')).not.toBe(sig);
   });
 
-  it('sends signed PUT and unsigned DELETE for setFollow', async () => {
+  it('sends signed POST and unsigned DELETE for setFollow', async () => {
     const calls: Array<{ url: string; method: string; auth: string | null }> = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
@@ -106,13 +113,13 @@ describe('extension/lib/soundcloud', () => {
     await setFollow('969015769', true);
     await setFollow('969015769', false);
 
-    const putCall = calls.find((c) => c.method === 'PUT')!;
-    expect(putCall.url).toContain('/me/followings/969015769');
-    expect(putCall.url).toContain(`client_id=${TEST_CLIENT_ID}`);
-    expect(putCall.url).toContain(
+    const postCall = calls.find((c) => c.method === 'POST')!;
+    expect(postCall.url).toContain('/me/followings/969015769');
+    expect(postCall.url).toContain(`client_id=${TEST_CLIENT_ID}`);
+    expect(postCall.url).toContain(
       `signature=${encodeURIComponent(computeFollowSignature('122170088', '969015769', TEST_CLIENT_ID, TEST_UA))}`,
     );
-    expect(putCall.auth).toBe('OAuth test-oauth-token');
+    expect(postCall.auth).toBe('OAuth test-oauth-token');
 
     const delCall = calls.find((c) => c.method === 'DELETE')!;
     expect(delCall.url).toContain('/me/followings/969015769');
@@ -1109,5 +1116,159 @@ describe('extension/lib/soundcloud', () => {
       author: 'Mahan',
       authorId: '122170088',
     });
+  });
+
+  it('falls back to anonymous client_id requests on 401 for public endpoints', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'soundcloud.com') return new Response('', { status: 200 });
+      const auth = new Headers(init?.headers).get('Authorization');
+      if (auth) return new Response('', { status: 401 });
+
+      if (url.pathname === '/tracks/100') {
+        return new Response(
+          JSON.stringify({
+            id: 100,
+            title: 'Public Track',
+            user: { id: 7, username: 'Real Artist' },
+            media: {
+              transcodings: [
+                {
+                  url: 'https://api-v2.soundcloud.com/media/sc:tracks:100/stream/hls',
+                  preset: 'aac_160k',
+                  format: { protocol: 'hls', mime_type: 'audio/mp4; codecs="mp4a.40.2"' },
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.includes('/stream/hls')) {
+        return new Response(JSON.stringify({ url: 'https://cf-hls-media.sndcdn.com/public.m3u8' }), { status: 200 });
+      }
+      if (url.pathname === '/users/7') {
+        return new Response(JSON.stringify({ id: 7, username: 'Real Artist', permalink: 'real-artist' }), { status: 200 });
+      }
+      if (url.pathname === '/search/tracks') {
+        return new Response(
+          JSON.stringify({ collection: [{ id: 100, title: 'Daft Track', user: { id: 7, username: 'Daft Punk' } }] }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.startsWith('/search/')) {
+        return new Response(JSON.stringify({ collection: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ collection: [] }), { status: 200 });
+    });
+
+    await expect(trackDetails('100')).resolves.toMatchObject({ id: '100', title: 'Public Track', artist: 'Real Artist' });
+    await expect(stream('100', 'auto')).resolves.toMatchObject({ url: 'https://cf-hls-media.sndcdn.com/public.m3u8' });
+    await expect(user('7')).resolves.toMatchObject({ user: { id: '7', name: 'Real Artist' } });
+    await expect(search('daft punk', 'all')).resolves.toMatchObject({
+      tracks: [{ id: '100', title: 'Daft Track', artist: 'Daft Punk' }],
+    });
+  });
+
+  it('throws from search(all) when every underlying search endpoint fails', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('', { status: 500 }));
+    await expect(search('daft punk', 'all')).rejects.toThrow(/500/);
+  });
+
+  it('preserves session expired problem across repeated authState() calls', async () => {
+    const storageData: Record<string, unknown> = {
+      'soundcloud.connected': true,
+      'soundcloud.clientId': { value: TEST_CLIENT_ID, fetchedAt: Date.now() },
+      'soundcloud.oauthToken': 'expired-token',
+      'soundcloud.user': { id: '55', name: 'Mahan', handle: 'mahan', avatarUrl: null },
+    };
+    (globalThis as Record<string, unknown>).browser = {
+      runtime: { getUserAgent: () => TEST_UA },
+      storage: {
+        local: {
+          get: vi.fn(async (key: string) => ({ [key]: storageData[key] })),
+          set: vi.fn(async (obj: Record<string, unknown>) => Object.assign(storageData, obj)),
+        },
+      },
+      cookies: {
+        get: vi.fn(async () => ({ value: 'expired-token', name: 'oauth_token', domain: '.soundcloud.com' })),
+      },
+      declarativeNetRequest: {
+        updateSessionRules: vi.fn(async () => undefined),
+      },
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('', { status: 401 }));
+
+    const first = await authState();
+    const second = await authState();
+    expect(first.problem).toMatch(/session expired/i);
+    expect(second.problem).toMatch(/session expired/i);
+  });
+
+  it('detects JWT expiry and silently refreshes expired tokens before retrying 401 requests', async () => {
+    const makeJwt = (expSec: number) => {
+      const h = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'at+JWT' })).toString('base64url');
+      const p = Buffer.from(JSON.stringify({ exp: expSec, iss: 'https://secure.soundcloud.com' })).toString('base64url');
+      return `${h}.${p}.sig`;
+    };
+    const expiredJwt = makeJwt(Math.floor(Date.now() / 1000) - 3600);
+    const freshJwt = makeJwt(Math.floor(Date.now() / 1000) + 86400);
+
+    expect(parseJwtExpiryMs('opaque-legacy-token')).toBeNull();
+    expect(isTokenExpiredOrExpiring('opaque-legacy-token')).toBe(false);
+    expect(isTokenExpiredOrExpiring(expiredJwt)).toBe(true);
+    expect(isTokenExpiredOrExpiring(freshJwt)).toBe(false);
+
+    const storageData: Record<string, unknown> = {
+      'soundcloud.connected': true,
+      'soundcloud.clientId': { value: TEST_CLIENT_ID, fetchedAt: Date.now() },
+      'soundcloud.oauthToken': expiredJwt,
+    };
+    (globalThis as Record<string, unknown>).browser = {
+      runtime: { getUserAgent: () => TEST_UA },
+      storage: {
+        local: {
+          get: vi.fn(async (key: string) => ({ [key]: storageData[key] })),
+          set: vi.fn(async (obj: Record<string, unknown>) => Object.assign(storageData, obj)),
+        },
+      },
+      cookies: {
+        get: vi.fn(async () => ({ value: expiredJwt, name: 'oauth_token', domain: '.soundcloud.com' })),
+      },
+      declarativeNetRequest: {
+        updateSessionRules: vi.fn(async () => undefined),
+      },
+    };
+
+    const refresher = vi.fn(async () => freshJwt);
+    setSessionRefresher(refresher);
+
+    const seenAuths: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'soundcloud.com') return new Response('', { status: 200 });
+      const auth = new Headers(init?.headers).get('Authorization') ?? '';
+      seenAuths.push(auth);
+      if (auth === `OAuth ${freshJwt}`) {
+        return new Response(JSON.stringify({ id: 55, username: 'Mahan', permalink: 'mahan' }), { status: 200 });
+      }
+      return new Response('', { status: 401 });
+    });
+
+    const refreshed = await refreshTokenIfExpiringSoon();
+    expect(refreshed).toBe(true);
+    expect(refresher).toHaveBeenCalledTimes(1);
+    expect(storageData['soundcloud.oauthToken']).toBe(freshJwt);
+
+    // Ensure authState succeeds cleanly using the refreshed JWT.
+    (globalThis as Record<string, unknown>).browser = {
+      ...(globalThis as Record<string, unknown>).browser as object,
+      cookies: {
+        get: vi.fn(async () => ({ value: freshJwt, name: 'oauth_token', domain: '.soundcloud.com' })),
+      },
+    };
+    const state = await authState();
+    expect(state).toMatchObject({ signedIn: true, problem: null, user: { id: '55', name: 'Mahan' } });
+    expect(seenAuths).toContain(`OAuth ${freshJwt}`);
   });
 });

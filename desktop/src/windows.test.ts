@@ -113,9 +113,18 @@ describe('openBrowserWindow', () => {
     expect(parent.focus).toHaveBeenCalled();
   });
 
-  it('keeps Apple/Facebook SSO in-app and switches to Electron UA when SoundCloud navigates to Google', () => {
+  it('keeps Apple/Facebook SSO in-app and switches to Electron UA when SoundCloud navigates or redirects to Google', () => {
     expect(opensInApp('https://appleid.apple.com/auth/authorize')).toBe(true);
     expect(opensInApp('https://www.facebook.com/login.php')).toBe(true);
+    expect(opensInApp('https://accounts.google.de/o/oauth2/auth')).toBe(true);
+    expect(opensInApp('https://accounts.google.co.uk/ServiceLogin')).toBe(true);
+    expect(opensInApp('https://lh3.googleusercontent.com/avatar')).toBe(true);
+    expect(opensInApp('https://www.googleapis.com/oauth2/v3/userinfo')).toBe(true);
+    expect(opensInApp('https://m.soundcloud.com/signin')).toBe(true);
+    expect(opensInApp('https://geo.captcha-delivery.com/captcha/')).toBe(true);
+    expect(opensInApp('https://api-js.datadome.co/tags.js')).toBe(true);
+    expect(opensInApp('https://evilgoogle.com/login')).toBe(false);
+    expect(opensInApp('https://google.com.evil.org/login')).toBe(false);
 
     const win = openBrowserWindow('https://soundcloud.com/signin') as unknown as {
       userAgent: string | null;
@@ -126,5 +135,16 @@ describe('openBrowserWindow', () => {
       cb({}, 'https://accounts.google.com/o/oauth2/auth');
     }
     expect(win.userAgent).toBe(ELECTRON_UA);
+
+    // Server-side 302 redirect (will-redirect) to a Google ccTLD also switches UA.
+    const redirectWin = openBrowserWindow('https://soundcloud.com/signin') as unknown as {
+      userAgent: string | null;
+      webContents: { wcListeners: Map<string, Set<(...args: unknown[]) => void>> };
+    };
+    expect(redirectWin.userAgent).toBeNull();
+    for (const cb of redirectWin.webContents.wcListeners.get('will-redirect') ?? []) {
+      cb({}, 'https://accounts.google.co.uk/o/oauth2/auth');
+    }
+    expect(redirectWin.userAgent).toBe(ELECTRON_UA);
   });
 });

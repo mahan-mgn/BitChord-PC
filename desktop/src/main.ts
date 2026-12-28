@@ -22,7 +22,7 @@ import { deleteDownload, downloadExists, findAnimatedArt, handleLocalAudioReques
 import { configFlush, configGet, configSet } from './configStore';
 import { playbackFlush, playbackGet, playbackSaveNow, playbackSet } from './playbackStore';
 import { forgetSession, signOutOf } from './signOut';
-import { executeSoundCloudWebRequest, resetSoundCloudBridge } from './soundcloudBridge';
+import { executeSoundCloudWebRequest, refreshSoundCloudSession, resetSoundCloudBridge } from './soundcloudBridge';
 import { browserWindows, closeBrowserWindow, openBrowserWindow, openExternally, openSoundCloudVerificationWindow, opensInApp } from './windows';
 import {
   disposeExclusiveSync,
@@ -483,6 +483,18 @@ app.whenReady().then(async () => {
   protocol.handle(MODEL_SCHEME, (request) => handleModelRequest(request));
   installHeaderRules();
   soundcloud.setWebRequestExecutor(executeSoundCloudWebRequest);
+  soundcloud.setSessionRefresher(refreshSoundCloudSession);
+  const soundCloudKeepAlive = setInterval(() => {
+    void soundcloud
+      .refreshTokenIfExpiringSoon()
+      .then((refreshed) => {
+        if (!refreshed) return;
+        return soundcloud.authState().then((data) => broadcast({ event: 'soundcloud.authState', data }));
+      })
+      .catch(() => undefined);
+  }, 30 * 60_000);
+  soundCloudKeepAlive.unref?.();
+  app.once('before-quit', () => clearInterval(soundCloudKeepAlive));
   serveBridge();
   await serveDesktopSettings();
   // BitChord Connect: phones running BitChord on this network (connect/manager.ts).

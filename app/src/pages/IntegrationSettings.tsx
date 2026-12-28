@@ -108,23 +108,30 @@ export function SoundCloudIntegration() {
   const connect = useSetSoundCloudConnected();
   const retry = useRefreshSoundCloudAuth();
   if (auth.state !== 'ready') return <span className={settingsUi.value}>{soundCloudText(auth)}</span>;
-  const { browserSignedIn, connected, signedIn } = auth.auth;
+  const { browserSignedIn, connected, signedIn, problem } = auth.auth;
+  const sessionExpired = Boolean(problem && /session expired/i.test(problem));
   const action = !browserSignedIn
     ? { label: 'Sign In', run: openSoundCloudSignIn }
     : !connected
       ? { label: 'Connect', run: () => connect.mutate(true) }
-      : !signedIn
-        ? { label: 'Retry', run: () => retry.mutate() }
-        : { label: 'Disconnect', run: () => connect.mutate(false) };
+      : sessionExpired
+        ? { label: 'Sign In', run: openSoundCloudSignIn }
+        : !signedIn
+          ? { label: 'Retry', run: () => retry.mutate() }
+          : { label: 'Disconnect', run: () => connect.mutate(false) };
   return (
     <span className={settingsUi.value}>
       <span title={auth.auth.problem ?? undefined}>{soundCloudText(auth)}</span>
       <button className={settingsUi.inlineButton} onClick={action.run} disabled={connect.isPending || retry.isPending}>
         {action.label}
       </button>
-      {browserSignedIn && connected && !signedIn && (
-        <button className={settingsUi.inlineButton} onClick={openSoundCloudSignIn}>
-          Sign In
+      {browserSignedIn && connected && (!signedIn || sessionExpired) && (
+        <button
+          className={settingsUi.inlineButton}
+          onClick={() => (sessionExpired ? connect.mutate(false) : openSoundCloudSignIn())}
+          disabled={connect.isPending || retry.isPending}
+        >
+          {sessionExpired ? 'Disconnect' : 'Sign In'}
         </button>
       )}
     </span>
@@ -137,6 +144,9 @@ function soundCloudText(auth: SoundCloudAuthStatus): string {
   const { browserSignedIn, connected, signedIn, user, problem } = auth.auth;
   if (!browserSignedIn) return problem ? `Not signed in (${problem})` : 'Not signed in in this browser';
   if (!connected) return 'Disconnected';
+  if (problem && /session expired/i.test(problem)) {
+    return user?.name ? `${user.name} · Session expired` : 'Session expired';
+  }
   return signedIn
     ? `Signed in as ${user?.name ?? 'your account'}`
     : problem

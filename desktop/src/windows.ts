@@ -7,19 +7,27 @@ import { app, BrowserWindow, session, shell } from 'electron';
  * they never reach the page.
  */
 
+const GOOGLE_HOST = /(^|\.)google\.[a-z]{2,3}(\.[a-z]{2})?$/i;
+
 /** Hosts a sign-in opens inside the app; every other link goes to the system browser. */
 const IN_APP_HOSTS = [
-  /(^|\.)google\.com$/,
-  /(^|\.)youtube\.com$/,
-  /(^|\.)gstatic\.com$/,
-  /^appleid\.apple\.com$/,
-  /(^|\.)facebook\.com$/,
-  /^accounts\.spotify\.com$/,
-  /^open\.spotify\.com$/,
-  /^(www\.)?spotify\.com$/,
-  /^(www\.)?soundcloud\.com$/,
-  /^secure\.soundcloud\.com$/,
-  /^(www\.)?discord\.com$/,
+  GOOGLE_HOST,
+  /(^|\.)googleusercontent\.com$/i,
+  /(^|\.)googleapis\.com$/i,
+  /(^|\.)youtube\.com$/i,
+  /(^|\.)gstatic\.com$/i,
+  /(^|\.)recaptcha\.net$/i,
+  /^appleid\.apple\.com$/i,
+  /(^|\.)facebook\.com$/i,
+  /^accounts\.spotify\.com$/i,
+  /^open\.spotify\.com$/i,
+  /^(www\.)?spotify\.com$/i,
+  /^(www\.|m\.)?soundcloud\.com$/i,
+  /^secure\.soundcloud\.com$/i,
+  /(^|\.)sndcdn\.com$/i,
+  /(^|\.)datadome\.co$/i,
+  /(^|\.)captcha-delivery\.com$/i,
+  /^(www\.)?discord\.com$/i,
 ];
 
 export function opensInApp(url: string): boolean {
@@ -155,7 +163,7 @@ const electronUserAgent = app.userAgentFallback;
  */
 const isGoogle = (url: string) => {
   try {
-    return /(^|\.)google\.com$/.test(new URL(url).hostname);
+    return GOOGLE_HOST.test(new URL(url).hostname);
   } catch {
     return false;
   }
@@ -185,6 +193,14 @@ function syncSignInUserAgent(wc: Electron.WebContents, nextUrl: string): void {
   }
 }
 
+function attachUserAgentSync(wc: Electron.WebContents): void {
+  const onNav = (_event: Electron.Event, next: string) => syncSignInUserAgent(wc, next);
+  wc.on('will-navigate', onNav);
+  // HTTP 3xx server redirects (e.g. SoundCloud -> accounts.google.com) fire
+  // `will-redirect`, not `will-navigate`.
+  wc.on('will-redirect', onNav);
+}
+
 export function openBrowserWindow(url: string, parent?: BrowserWindow | null): BrowserWindow {
   const win = new BrowserWindow({
     width: 520,
@@ -204,7 +220,7 @@ export function openBrowserWindow(url: string, parent?: BrowserWindow | null): B
   windows.set(id, win);
   win.on('closed', () => windows.delete(id));
 
-  win.webContents.on('will-navigate', (_event, next) => syncSignInUserAgent(win.webContents, next));
+  attachUserAgentSync(win.webContents);
 
   // Popups inside a sign-in (Google's account chooser, "Continue with…") stay in-app with the shared session.
   win.webContents.setWindowOpenHandler(({ url: next }) => {
@@ -231,7 +247,7 @@ export function openBrowserWindow(url: string, parent?: BrowserWindow | null): B
   });
   win.webContents.on('did-create-window', (popup, details) => {
     syncSignInUserAgent(popup.webContents, details.url);
-    popup.webContents.on('will-navigate', (_event, next) => syncSignInUserAgent(popup.webContents, next));
+    attachUserAgentSync(popup.webContents);
     popup.webContents.setWindowOpenHandler(({ url: next }) => {
       if (opensInApp(next)) {
         syncSignInUserAgent(popup.webContents, next);
