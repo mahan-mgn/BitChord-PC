@@ -1,14 +1,16 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { DetectedExtension } from '@bitchord/shared/bridge';
+import type { DetectedExtension, SoundCloudAuthState, SoundCloudTrack } from '@bitchord/shared/bridge';
 import {
+  getSoundCloudTrackMeta,
   isSoundCloudKey,
   recordSoundCloudPlay,
   soundCloudTrackIdOf,
 } from '@/data/soundcloud/api';
+import { useSoundCloudLocalHistory } from '@/data/soundcloud/localHistory';
 import { getBridge } from '@/extension/bridge';
 import { extensionQueryKey } from '@/extension/useExtension';
-import { soundCloudSupported } from '@/extension/useSoundCloudAuth';
+import { soundCloudAuthQueryKey, soundCloudSupported } from '@/extension/useSoundCloudAuth';
 import { ensureYtAuth } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
 import type { QueueSource } from '@/playback/queue/timeline';
@@ -196,6 +198,26 @@ async function flushSoundCloudPlay(videoId: string): Promise<void> {
   if (!trackId) return;
 
   scSession.recorded = true;
+  const scAuth = queryClient.getQueryData<SoundCloudAuthState>(soundCloudAuthQueryKey);
+  const scUserId = scAuth?.signedIn ? scAuth.user?.id : null;
+  if (scUserId && state.nowPlaying) {
+    const cached = getSoundCloudTrackMeta(videoId);
+    const localTrack: SoundCloudTrack = cached ?? {
+      id: trackId,
+      title: state.nowPlaying.title,
+      artist: state.nowPlaying.artist || 'SoundCloud',
+      artistId: null,
+      artistAvatarUrl: null,
+      artworkUrl: state.nowPlaying.artworkUrl ?? null,
+      durationSec: state.nowPlaying.durationSec ?? null,
+      permalinkUrl: null,
+      genre: null,
+      playbackCount: null,
+      snipped: false,
+    };
+    useSoundCloudLocalHistory.getState().record(scUserId, localTrack);
+  }
+
   const contextUrn = soundCloudContextUrn(state.queue?.[state.index]?.source);
   for (let attempt = 1; attempt <= OPEN_ATTEMPTS; attempt++) {
     if (scSession?.videoId !== videoId) return;

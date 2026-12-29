@@ -262,9 +262,19 @@ export interface SoundCloudChartsResult {
   nextOffset: number | null;
 }
 
+export interface SoundCloudStreamActivity {
+  kind: 'upload' | 'repost';
+  by: string | null;
+  byId: string | null;
+  byList?: string[];
+  at: string | null;
+}
+
 export interface SoundCloudStreamFeedResult {
   tracks: SoundCloudTrack[];
   playlists: SoundCloudPlaylist[];
+  trackActivity?: Record<string, SoundCloudStreamActivity>;
+  playlistActivity?: Record<string, SoundCloudStreamActivity>;
   nextHref?: string | null;
 }
 
@@ -434,6 +444,13 @@ export interface BridgeMethods {
   'soundcloud.playlist': {
     params: { playlistId: string; limit?: number; cursor?: string | null };
     result: SoundCloudPlaylist;
+  };
+  'soundcloud.userSummary': {
+    params: { userId: string };
+    result: {
+      user: SoundCloudUser;
+      topTracks: SoundCloudTrack[];
+    };
   };
   'soundcloud.user': {
     params: { userId: string };

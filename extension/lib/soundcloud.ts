@@ -917,7 +917,10 @@ export async function search(
       '/search/playlists_without_albums',
       { q, limit: Math.min(limit, 15), offset },
     )
-      .catch(() => apiGetPublic<{ collection?: RawPlaylist[] }>('/search/playlists', { q, limit: Math.min(limit, 15), offset }))
+      .catch((error) => {
+        if (error instanceof SoundCloudChallengeError) throw error;
+        return apiGetPublic<{ collection?: RawPlaylist[] }>('/search/playlists', { q, limit: Math.min(limit, 15), offset });
+      })
       .then((r) =>
         (r.collection ?? []).map((p) => mapPlaylist(p, false)).filter((p): p is SoundCloudPlaylist => p !== null),
       );
@@ -984,9 +987,9 @@ export function rankTranscoding(t: RawTranscoding, preferredFormat: SoundCloudSt
     else if (mime === 'audio/mpegurl' || preset === 'abr_sq') score += 5;
   } else if (preferredFormat === 'opus') {
     if (isOpus) score += 70;
-    else if (isMp4 && !isAac160) score += 50;
-    else if (isMp3Progressive) score += 40;
-    else if (isAac160) score += 30;
+    else if (isAac160) score += 50;
+    else if (isMp3Progressive) score += 45;
+    else if (isMp4) score += 35;
     else if (isMp3Hls) score += 20;
     else if (mime === 'audio/mpegurl' || preset === 'abr_sq') score += 5;
   } else {
@@ -1084,9 +1087,10 @@ export async function playlist(
     const auth = await authState();
     if (!auth.signedIn || !auth.user) throw new SoundCloudAuthError('Sign in to SoundCloud to view Liked Tracks');
     if (cursor !== undefined || limit !== undefined) {
+      const effectiveLimit = limit ?? 50;
       const safeCursor = cursor?.trim().startsWith(API_BASE) ? cursor.trim() : null;
       const path = safeCursor ?? `/users/${encodeURIComponent(auth.user.id)}/track_likes`;
-      const params = safeCursor ? {} : { limit: limit ?? 50, linked_partitioning: 1 };
+      const params = safeCursor ? {} : { limit: effectiveLimit, linked_partitioning: 1 };
       const res = await apiGet<{ collection?: Array<{ track?: RawTrack }>; next_href?: string | null }>(
         path,
         params,
@@ -1100,14 +1104,27 @@ export async function playlist(
           seen.add(t.id);
           return true;
         });
-      const nextHref = res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
+      let nextHref =
+        tracks.length > 0 && res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
+      let totalLikes = tracks.length;
+      if (!safeCursor && nextHref) {
+        const me = await apiGet<{ likes_count?: number }>(`/users/${encodeURIComponent(auth.user.id)}`, {}, true).catch(
+          () => null,
+        );
+        if (typeof me?.likes_count === 'number' && Number.isFinite(me.likes_count)) {
+          totalLikes = Math.max(tracks.length, me.likes_count);
+          if (tracks.length >= me.likes_count) {
+            nextHref = null;
+          }
+        }
+      }
       return {
         id: 'likes',
         title: 'Liked Tracks',
         owner: auth.user.name,
         ownerId: auth.user.id,
         artworkUrl: auth.user.avatarUrl ?? tracks.find((t) => t.artworkUrl)?.artworkUrl ?? null,
-        trackCount: tracks.length,
+        trackCount: totalLikes,
         permalinkUrl: 'https://soundcloud.com/you/likes',
         isAlbum: false,
         tracks,
@@ -1159,35 +1176,107 @@ export async function playlist(
 interface RawActivityEntry {
   type?: string;
   kind?: string;
+  created_at?: string | null;
+  user?: RawUser | null;
   track?: RawTrack | null;
   playlist?: RawPlaylist | null;
+}
+
+type StreamActivityMeta = {
+  kind: 'upload' | 'repost';
+  by: string | null;
+  byId: string | null;
+  byList?: string[];
+  at: string | null;
+};
+
+function mergeActivityMeta(prev: StreamActivityMeta | undefined, next: StreamActivityMeta): StreamActivityMeta {
+  if (!prev) {
+    return next.kind === 'repost' && next.by ? { ...next, byList: [next.by] } : next;
+  }
+  const mergedReposters = [...(prev.byList ?? (prev.kind === 'repost' && prev.by ? [prev.by] : []))];
+  if (next.kind === 'repost' && next.by) {
+    const exists = mergedReposters.some((name) => name.toLowerCase() === next.by!.toLowerCase());
+    if (!exists) mergedReposters.push(next.by);
+  }
+  if (next.kind === 'upload' && prev.kind === 'repost') {
+    return mergedReposters.length > 0 ? { ...next, byList: mergedReposters } : next;
+  }
+  if (prev.kind === 'upload') {
+    return mergedReposters.length > 0 ? { ...prev, byList: mergedReposters } : prev;
+  }
+  // Both are reposts: keep newest actor as `by`/`byId`/`at`, preserve all unique reposters in `byList`.
+  return {
+    ...prev,
+    ...(mergedReposters.length > 0 ? { byList: mergedReposters } : {}),
+  };
 }
 
 function collectActivity(entries: RawActivityEntry[] | undefined): {
   tracks: SoundCloudTrack[];
   playlists: SoundCloudPlaylist[];
+  trackActivity: Record<string, StreamActivityMeta>;
+  playlistActivity: Record<string, StreamActivityMeta>;
 } {
   const seenTracks = new Set<string>();
   const seenPlaylists = new Set<string>();
   const tracks: SoundCloudTrack[] = [];
   const playlists: SoundCloudPlaylist[] = [];
+  const trackActivity: Record<string, StreamActivityMeta> = {};
+  const playlistActivity: Record<string, StreamActivityMeta> = {};
   for (const entry of entries ?? []) {
+    const isRepost = /repost/i.test(entry.type ?? '');
+    const actor = entry.user ? mapUser(entry.user) : null;
+    const meta: StreamActivityMeta = {
+      kind: isRepost ? 'repost' : 'upload',
+      by: actor?.name?.trim() || null,
+      byId: actor?.id || null,
+      at: entry.created_at?.trim() || null,
+    };
     const rawTrack = entry.track ?? (entry.kind === 'track' ? (entry as RawTrack) : null);
     const track = mapTrack(rawTrack);
-    if (track && !seenTracks.has(track.id)) {
-      seenTracks.add(track.id);
-      tracks.push(track);
+    if (track) {
+      if (!seenTracks.has(track.id)) {
+        seenTracks.add(track.id);
+        tracks.push(track);
+      }
+      trackActivity[track.id] = mergeActivityMeta(trackActivity[track.id], meta);
     }
     const rawPl =
       entry.playlist ??
       (entry.kind === 'playlist' || entry.kind === 'system-playlist' ? (entry as RawPlaylist) : null);
     const pl = mapPlaylist(rawPl, false);
-    if (pl && !seenPlaylists.has(pl.id)) {
-      seenPlaylists.add(pl.id);
-      playlists.push(pl);
+    if (pl) {
+      if (!seenPlaylists.has(pl.id)) {
+        seenPlaylists.add(pl.id);
+        playlists.push(pl);
+      }
+      playlistActivity[pl.id] = mergeActivityMeta(playlistActivity[pl.id], meta);
     }
   }
-  return { tracks, playlists };
+  return { tracks, playlists, trackActivity, playlistActivity };
+}
+
+export async function userSummary(userId: string): Promise<{
+  user: SoundCloudUser;
+  topTracks: SoundCloudTrack[];
+}> {
+  const encodedId = encodeURIComponent(userId);
+  const [rawUser, rawTopTracks] = await Promise.all([
+    apiGetPublic<RawUser>(`/users/${encodedId}`),
+    apiGetPublic<{ collection?: RawTrack[] }>(`/users/${encodedId}/toptracks`, { limit: 25 })
+      .then((r) => r.collection ?? [])
+      .catch(() => [] as RawTrack[]),
+  ]);
+  const seenTop = new Set<string>();
+  const topTracks = rawTopTracks
+    .map(mapTrack)
+    .filter((t): t is SoundCloudTrack => {
+      if (!t || seenTop.has(t.id)) return false;
+      seenTop.add(t.id);
+      return true;
+    });
+  return { user: mapUser(rawUser), topTracks };
 }
 
 export async function user(userId: string): Promise<{
@@ -1201,7 +1290,12 @@ export async function user(userId: string): Promise<{
   repostedPlaylists: SoundCloudPlaylist[];
 }> {
   const encodedId = encodeURIComponent(userId);
+  const auth = await authState().catch(() => null);
+  const preferAuth = Boolean(auth?.signedIn);
   const fetchPublicPaged = async <T,>(path: string, maxPages: number): Promise<T[]> => {
+    if (!preferAuth) {
+      return fetchPaged<T>(path, {}, false, maxPages);
+    }
     try {
       return await fetchPaged<T>(path, {}, true, maxPages);
     } catch (error) {
@@ -1216,8 +1310,8 @@ export async function user(userId: string): Promise<{
     apiGetPublic<{ collection?: RawTrack[] }>(`/users/${encodedId}/toptracks`, { limit: 25 })
       .then((r) => r.collection ?? [])
       .catch(() => [] as RawTrack[]),
-    fetchPublicPaged<RawTrack>(`/users/${encodedId}/tracks`, 10).catch(() => [] as RawTrack[]),
-    fetchPublicPaged<RawPlaylist>(`/users/${encodedId}/playlists`, 5).catch(() => [] as RawPlaylist[]),
+    fetchPublicPaged<RawTrack>(`/users/${encodedId}/tracks`, 3).catch(() => [] as RawTrack[]),
+    fetchPublicPaged<RawPlaylist>(`/users/${encodedId}/playlists`, 2).catch(() => [] as RawPlaylist[]),
     fetchPublicPaged<RawActivityEntry>(`/users/${encodedId}/likes`, 1).catch(() => [] as RawActivityEntry[]),
     fetchPublicPaged<RawActivityEntry>(`/stream/users/${encodedId}/reposts`, 1).catch(() => [] as RawActivityEntry[]),
   ]);
@@ -1259,8 +1353,20 @@ export async function user(userId: string): Promise<{
   };
 }
 
+function isSoundCloudResolvableUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    return /(^|\.)soundcloud\.com$/i.test(parsed.hostname) || /(^|\.)snd\.click$/i.test(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export async function resolve(targetUrl: string): Promise<SoundCloudResolved | null> {
-  const raw = await apiGetPublic<RawTrack | RawPlaylist | RawUser>('/resolve', { url: targetUrl.trim() });
+  const trimmed = targetUrl.trim();
+  if (!isSoundCloudResolvableUrl(trimmed)) return null;
+  const raw = await apiGetPublic<RawTrack | RawPlaylist | RawUser>('/resolve', { url: trimmed });
   const kind = (raw as { kind?: string }).kind;
   if (kind === 'track') {
     const track = mapTrack(raw as RawTrack);
@@ -1292,7 +1398,7 @@ export async function resolve(targetUrl: string): Promise<SoundCloudResolved | n
 export async function playlists(): Promise<SoundCloudPlaylist[]> {
   const auth = await authState();
   if (!auth.signedIn || !auth.user) throw new SoundCloudAuthError('Not signed in to SoundCloud');
-  const [libraryItems, userPlaylists] = await Promise.all([
+  const [libraryItems, userPlaylists, meDetails] = await Promise.all([
     fetchPaged<{ playlist?: RawPlaylist; system_playlist?: RawPlaylist }>(
       '/me/library/all',
       { limit: 200 },
@@ -1305,9 +1411,14 @@ export async function playlists(): Promise<SoundCloudPlaylist[]> {
       true,
       5,
     ).catch(() => [] as RawPlaylist[]),
+    apiGet<{ likes_count?: number }>(`/users/${encodeURIComponent(auth.user.id)}`, {}, true).catch(() => null),
   ]);
 
   const seen = new Set<string>();
+  const likesCount =
+    typeof meDetails?.likes_count === 'number' && Number.isFinite(meDetails.likes_count)
+      ? Math.max(0, meDetails.likes_count)
+      : 0;
   const out: SoundCloudPlaylist[] = [
     {
       id: 'likes',
@@ -1315,7 +1426,7 @@ export async function playlists(): Promise<SoundCloudPlaylist[]> {
       owner: auth.user.name,
       ownerId: auth.user.id,
       artworkUrl: auth.user.avatarUrl,
-      trackCount: 0,
+      trackCount: likesCount,
       permalinkUrl: 'https://soundcloud.com/you/likes',
       isAlbum: false,
     },
@@ -1446,7 +1557,8 @@ export async function libraryState(refresh = false): Promise<SoundCloudLibrarySt
     systemLikedPlaylistUrns,
     repostedPlaylistIds,
     followingIds,
-    ownedRes,
+    ownedPlaylists,
+    libraryItems,
   ] = await Promise.all([
     fetchIds('/me/track_likes/ids'),
     fetchIds('/me/track_reposts/ids', 200),
@@ -1454,15 +1566,25 @@ export async function libraryState(refresh = false): Promise<SoundCloudLibrarySt
     fetchIds('/me/system_playlist_likes/urns'),
     fetchIds('/me/playlist_reposts/ids', 200),
     fetchIds(`/users/${encodeURIComponent(userId)}/followings/ids`),
-    apiGet<{ collection?: RawPlaylist[] }>(`/users/${encodeURIComponent(userId)}/playlists`, { limit: 200 }, true).catch(
-      () => ({ collection: [] }),
+    fetchPaged<RawPlaylist>(`/users/${encodeURIComponent(userId)}/playlists`, { limit: 200 }, true, 10).catch(
+      () => [] as RawPlaylist[],
+    ),
+    fetchPaged<{ playlist?: RawPlaylist }>('/me/library/all', { limit: 200 }, true, 5).catch(
+      () => [] as { playlist?: RawPlaylist }[],
     ),
   ]);
   const likedPlaylistIds = [...new Set([...regularLikedPlaylistIds, ...systemLikedPlaylistUrns])];
 
-  const ownedPlaylistIds = (ownedRes.collection ?? [])
-    .map((p) => (p.id != null ? String(p.id) : ''))
-    .filter(Boolean);
+  const ownedFromLibrary = libraryItems
+    .map((entry) => entry.playlist)
+    .filter((p): p is RawPlaylist => Boolean(p && p.id != null && p.user?.id != null && String(p.user.id) === userId))
+    .map((p) => String(p.id));
+  const ownedPlaylistIds = [
+    ...new Set([
+      ...ownedPlaylists.map((p) => (p.id != null ? String(p.id) : '')).filter(Boolean),
+      ...ownedFromLibrary,
+    ]),
+  ];
 
   const state: SoundCloudLibraryState = {
     likedTrackIds,
@@ -1586,8 +1708,10 @@ export async function streamFeed(
   const path = safeCursor ?? '/stream';
   const params = safeCursor ? {} : { limit, linked_partitioning: 1 };
   const res = await apiGet<{ collection?: RawActivityEntry[]; next_href?: string | null }>(path, params, true);
-  const nextHref = res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
-  return { ...collectActivity(res.collection), nextHref };
+  const collected = collectActivity(res.collection);
+  const hasItems = collected.tracks.length > 0 || collected.playlists.length > 0;
+  const nextHref = hasItems && res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
+  return { ...collected, nextHref };
 }
 
 export async function history(limit = 50): Promise<SoundCloudTrack[]> {
@@ -1636,8 +1760,10 @@ export async function reposts(
     const res = await apiGet<{ collection?: RawActivityEntry[]; next_href?: string | null }>(path, params, true).catch(
       () => ({ collection: [] as RawActivityEntry[], next_href: null }),
     );
-    const nextHref = res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
-    result = { ...collectActivity(res.collection), nextHref };
+    const collected = collectActivity(res.collection);
+    const hasItems = collected.tracks.length > 0 || collected.playlists.length > 0;
+    const nextHref = hasItems && res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
+    result = { ...collected, nextHref };
   } else {
     const entries = await fetchPaged<RawActivityEntry>(
       `/stream/users/${encodeURIComponent(auth.user.id)}/reposts`,
@@ -1676,16 +1802,32 @@ export async function reposts(
     .then((list) => list.map((x) => String(x)).filter(Boolean))
     .catch(() => [] as string[]);
   const missingPlaylistIds = repostedPlaylistIds.filter((id) => !seenPlaylistIds.has(id)).slice(0, 20);
-  for (const pid of missingPlaylistIds) {
-    const rawPl = await apiGet<RawPlaylist>(`/playlists/${encodeURIComponent(pid)}`, {}, true).catch(() => null);
-    const mapped = mapPlaylist(rawPl, false);
-    if (mapped && !seenPlaylistIds.has(mapped.id)) {
-      seenPlaylistIds.add(mapped.id);
-      mergedPlaylists.push(mapped);
+  for (let i = 0; i < missingPlaylistIds.length; i += 5) {
+    const batch = missingPlaylistIds.slice(i, i + 5);
+    const results = await Promise.all(
+      batch.map((pid) => apiGet<RawPlaylist>(`/playlists/${encodeURIComponent(pid)}`, {}, true).catch(() => null)),
+    );
+    for (const rawPl of results) {
+      const mapped = mapPlaylist(rawPl, false);
+      if (mapped && !seenPlaylistIds.has(mapped.id)) {
+        seenPlaylistIds.add(mapped.id);
+        mergedPlaylists.push(mapped);
+      }
     }
   }
 
-  return { tracks: mergedTracks, playlists: mergedPlaylists, nextHref: result.nextHref };
+  const hasKnownRepostIds = repostedTrackIds.length > 0 || repostedPlaylistIds.length > 0;
+  const allKnownRepostsLoaded =
+    hasKnownRepostIds &&
+    mergedTracks.length >= repostedTrackIds.length &&
+    mergedPlaylists.length >= repostedPlaylistIds.length;
+  return {
+    tracks: mergedTracks,
+    playlists: mergedPlaylists,
+    trackActivity: result.trackActivity,
+    playlistActivity: result.playlistActivity,
+    nextHref: allKnownRepostsLoaded ? null : result.nextHref,
+  };
 }
 
 export async function following(): Promise<SoundCloudUser[]> {
@@ -1716,16 +1858,14 @@ async function fetchUserRelationPage(
   const safeCursor = cursor?.trim().startsWith(API_BASE) ? cursor.trim() : null;
   const path = safeCursor ?? `/users/${encodeURIComponent(userId)}/${relation}`;
   const params = safeCursor ? {} : { limit, linked_partitioning: 1 };
-  const res = await apiGet<{ collection?: RawUser[]; next_href?: string | null }>(path, params, true).catch(() =>
-    apiGet<{ collection?: RawUser[]; next_href?: string | null }>(path, params, false),
-  );
+  const res = await apiGetPublic<{ collection?: RawUser[]; next_href?: string | null }>(path, params);
   const seen = new Set<string>();
   const users = (res.collection ?? []).map(mapUser).filter((u) => {
     if (!u.id || seen.has(u.id)) return false;
     seen.add(u.id);
     return true;
   });
-  const nextHref = res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
+  const nextHref = users.length > 0 && res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
   return { users, nextHref };
 }
 
@@ -1747,11 +1887,7 @@ export async function userFollowings(
 
 export async function related(trackId: string, limit = 25): Promise<SoundCloudTrack[]> {
   const encoded = encodeURIComponent(trackId);
-  const res = await apiGet<{ collection?: RawTrack[] }>(
-    `/tracks/${encoded}/related`,
-    { limit, offset: 0 },
-    true,
-  ).catch(() => apiGet<{ collection?: RawTrack[] }>(`/tracks/${encoded}/related`, { limit, offset: 0 }, false));
+  const res = await apiGetPublic<{ collection?: RawTrack[] }>(`/tracks/${encoded}/related`, { limit, offset: 0 });
   const seen = new Set<string>();
   return (res.collection ?? []).map(mapTrack).filter((t): t is SoundCloudTrack => {
     if (!t || seen.has(t.id)) return false;
@@ -1762,11 +1898,7 @@ export async function related(trackId: string, limit = 25): Promise<SoundCloudTr
 
 export async function relatedArtists(userId: string, limit = 16): Promise<SoundCloudUser[]> {
   const encoded = encodeURIComponent(userId);
-  const res = await apiGet<{ collection?: RawUser[] }>(
-    `/users/${encoded}/relatedartists`,
-    { limit },
-    true,
-  ).catch(() => apiGet<{ collection?: RawUser[] }>(`/users/${encoded}/relatedartists`, { limit }, false));
+  const res = await apiGetPublic<{ collection?: RawUser[] }>(`/users/${encoded}/relatedartists`, { limit });
   const seen = new Set<string>();
   return (res.collection ?? []).map(mapUser).filter((u) => {
     if (!u.id || seen.has(u.id)) return false;
@@ -1856,9 +1988,7 @@ export async function comments(
   const safeCursor = cursor?.trim().startsWith(API_BASE) ? cursor.trim() : null;
   const path = safeCursor ?? `/tracks/${encodeURIComponent(trackId)}/comments`;
   const params = safeCursor ? {} : { limit, threaded: 0, linked_partitioning: 1 };
-  const res = await apiGet<{ collection?: RawComment[]; next_href?: string | null }>(path, params, true).catch(() =>
-    apiGet<{ collection?: RawComment[]; next_href?: string | null }>(path, params, false),
-  );
+  const res = await apiGetPublic<{ collection?: RawComment[]; next_href?: string | null }>(path, params);
   const mapped: SoundCloudComment[] = [];
   for (const raw of res.collection ?? []) {
     const id = raw.id != null ? String(raw.id) : '';
@@ -1874,7 +2004,7 @@ export async function comments(
       createdAt: raw.created_at?.trim() || null,
     });
   }
-  const nextHref = res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
+  const nextHref = mapped.length > 0 && res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
   return { comments: mapped, nextHref };
 }
 

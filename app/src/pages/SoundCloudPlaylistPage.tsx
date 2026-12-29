@@ -63,9 +63,14 @@ function RenamePlaylistDialog({
   const [sharing, setSharing] = useState<'public' | 'private'>(initialSharing);
   const rename = useRenameSoundCloudPlaylist();
 
+  const hasChanges =
+    title.trim() !== initialTitle.trim() ||
+    description.trim() !== initialDescription.trim() ||
+    sharing !== initialSharing;
+  const scField = `${dialogField} focus-visible:ring-[#ff5500]/60`;
   const submit = () => {
     const trimmed = title.trim();
-    if (!trimmed || rename.isPending) return;
+    if (!trimmed || !hasChanges || rename.isPending) return;
     const nextDescription = description.trim();
     const prevDescription = initialDescription.trim();
     rename.mutate(
@@ -94,7 +99,12 @@ function RenamePlaylistDialog({
       actions={
         <>
           <DialogButton onClick={onClose}>Cancel</DialogButton>
-          <DialogButton tone="primary" type="submit" disabled={!title.trim() || rename.isPending}>
+          <DialogButton
+            tone="primary"
+            type="submit"
+            className="!bg-[#ff5500] hover:!bg-[#ff661a]"
+            disabled={!title.trim() || !hasChanges || rename.isPending}
+          >
             {rename.isPending ? 'Saving…' : 'Save'}
           </DialogButton>
         </>
@@ -102,7 +112,7 @@ function RenamePlaylistDialog({
     >
       <div className="flex flex-col gap-3">
         <input
-          className={dialogField}
+          className={scField}
           type="text"
           value={title}
           placeholder="Playlist title"
@@ -110,7 +120,7 @@ function RenamePlaylistDialog({
           onChange={(e) => setTitle(e.currentTarget.value)}
         />
         <textarea
-          className={`${dialogField} min-h-[84px] resize-y py-2`}
+          className={`${scField} min-h-[84px] resize-y py-2`}
           value={description}
           placeholder="Description (optional)"
           onChange={(e) => setDescription(e.currentTarget.value)}
@@ -199,7 +209,12 @@ function AddSoundCloudTracksDialog({
       actions={
         <>
           <DialogButton onClick={onClose}>Cancel</DialogButton>
-          <DialogButton tone="primary" type="submit" disabled={!selectedIds.length || updateTracks.isPending}>
+          <DialogButton
+            tone="primary"
+            type="submit"
+            className="!bg-[#ff5500] hover:!bg-[#ff661a]"
+            disabled={!selectedIds.length || updateTracks.isPending}
+          >
             {updateTracks.isPending
               ? 'Adding…'
               : selectedIds.length
@@ -213,7 +228,7 @@ function AddSoundCloudTracksDialog({
         <div className="relative">
           <Search size={15} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-secondary" />
           <input
-            className={`${dialogField} pl-9`}
+            className={`${dialogField} pl-9 focus-visible:ring-[#ff5500]/60`}
             type="text"
             value={query}
             placeholder="Search SoundCloud tracks…"
@@ -548,13 +563,23 @@ export default function SoundCloudPlaylistPage() {
   const activeIsError = isLikes ? likesQuery.isError && !likesQuery.data : playlist.isError;
   const activeError = isLikes ? likesQuery.error : playlist.error;
   const activeRefetch = isLikes ? likesQuery.refetch : playlist.refetch;
-  if (activeIsError) return <LoadError error={activeError} onRetry={() => void activeRefetch()} />;
+  if (activeIsError) {
+    const isNotFound = activeError instanceof Error && /HTTP 404\b/i.test(activeError.message);
+    const displayError = isNotFound ? new Error('This playlist could not be found or is private.') : activeError;
+    return (
+      <>
+        <PageHeader title={isLikes ? 'Liked Tracks' : 'Playlist'} back fallback="/library/playlists" />
+        <LoadError error={displayError} onRetry={() => void activeRefetch()} />
+      </>
+    );
+  }
   if (!data) return <PlaylistSkeleton />;
 
   const total = Math.max(data.trackCount, tracks.length);
-  const totalLabel = isLikes && likesQuery.hasNextPage
-    ? `${tracks.length}+ tracks`
-    : `${total} ${total === 1 ? 'track' : 'tracks'}`;
+  const totalLabel =
+    isLikes && likesQuery.hasNextPage && data.trackCount <= tracks.length
+      ? `${tracks.length}+ tracks`
+      : `${total} ${total === 1 ? 'track' : 'tracks'}`;
   const isSystemPlaylist = data.id.startsWith('soundcloud:system-playlists:') || data.id.includes(':system-playlists:');
   const subtitle =
     data.id === 'likes'

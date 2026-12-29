@@ -167,7 +167,9 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
     const rows: SpecRow[] = [];
     const releaseTitle = pm?.albumTitle || pm?.releaseTitle;
     if (releaseTitle) rows.push({ label: 'Release / Album', value: releaseTitle });
-    if (scTrack.genre) rows.push({ label: 'Genre', value: scTrack.genre });
+    const displayGenre =
+      scTrack.genre && !/^all music genres?$/i.test(scTrack.genre.trim()) ? scTrack.genre.trim() : null;
+    if (displayGenre) rows.push({ label: 'Genre', value: displayGenre });
     if (releaseDate) rows.push({ label: 'Release date', value: releaseDate });
     if (createdAt && createdAt !== releaseDate) rows.push({ label: 'Uploaded', value: createdAt });
     if (lastModified && lastModified !== createdAt && lastModified !== releaseDate) {
@@ -258,7 +260,7 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
 
           <div className="flex min-w-0 flex-1 flex-col gap-2.5 max-sm:items-center max-sm:text-center">
             <div className="flex flex-wrap items-center gap-1.5 max-sm:justify-center">
-              {scTrack.genre && (
+              {scTrack.genre && !/^all music genres?$/i.test(scTrack.genre.trim()) && (
                 <span className="rounded-pill bg-[#ff5500]/18 px-2.5 py-0.5 type-caption-1 font-semibold text-[#ff7733]">
                   {scTrack.genre}
                 </span>
@@ -535,14 +537,16 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
 
         {/* Comments */}
         <section className="rounded-[18px] border border-divider bg-quinary/40 p-5">
-          <SoundCloudCommentsPanel
-            trackId={scTrack.id}
-            compact
-            showComposer
-            surface="theme"
-            canSeek={isPlayingCurrent}
-            onSeek={(sec) => seek(sec)}
-          />
+          <div className="max-h-[480px] overflow-y-auto pr-1 [scrollbar-width:thin]">
+            <SoundCloudCommentsPanel
+              trackId={scTrack.id}
+              compact
+              showComposer
+              surface="theme"
+              canSeek={isPlayingCurrent}
+              onSeek={(sec) => seek(sec)}
+            />
+          </div>
         </section>
 
         {/* Related tracks */}

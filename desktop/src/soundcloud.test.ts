@@ -38,6 +38,7 @@ import {
   updatePlaylistTracks,
   user,
   userFollowings,
+  userSummary,
   waveform,
 } from '../../extension/lib/soundcloud';
 
@@ -976,6 +977,12 @@ describe('extension/lib/soundcloud', () => {
       snipped: false,
       format: { protocol: 'hls', mime_type: 'audio/ogg; codecs="opus"' },
     };
+    const aac96 = {
+      url: 'https://api-v2.soundcloud.com/media/1/aac96',
+      preset: 'aac_96k',
+      snipped: false,
+      format: { protocol: 'hls', mime_type: 'audio/mp4; codecs="mp4a.40.2"' },
+    };
     const snippedAac = { ...aac160, snipped: true };
 
     expect(rankTranscoding(aac160, 'auto')).toBeGreaterThan(rankTranscoding(mp3Prog, 'auto'));
@@ -984,8 +991,9 @@ describe('extension/lib/soundcloud', () => {
     expect(rankTranscoding(mp3Prog, 'mp3')).toBeGreaterThan(rankTranscoding(aac160, 'mp3'));
     expect(rankTranscoding(aac160, 'mp3')).toBeGreaterThan(rankTranscoding(opus64, 'mp3'));
 
-    expect(rankTranscoding(opus64, 'opus')).toBeGreaterThan(rankTranscoding(mp3Prog, 'opus'));
     expect(rankTranscoding(opus64, 'opus')).toBeGreaterThan(rankTranscoding(aac160, 'opus'));
+    expect(rankTranscoding(aac160, 'opus')).toBeGreaterThan(rankTranscoding(mp3Prog, 'opus'));
+    expect(rankTranscoding(aac160, 'opus')).toBeGreaterThan(rankTranscoding(aac96, 'opus'));
 
     expect(rankTranscoding(opus64, 'auto')).toBeGreaterThan(rankTranscoding(snippedAac, 'auto'));
   });
@@ -1270,5 +1278,317 @@ describe('extension/lib/soundcloud', () => {
     const state = await authState();
     expect(state).toMatchObject({ signedIn: true, problem: null, user: { id: '55', name: 'Mahan' } });
     expect(seenAuths).toContain(`OAuth ${freshJwt}`);
+  });
+
+  it('rejects non-SoundCloud URLs in resolve() without calling the API', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    expect(await resolve('https://example.com/not-soundcloud')).toBeNull();
+    expect(await resolve('not a url')).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('merges owned private playlists from /me/library/all into libraryState().ownedPlaylistIds', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/me') return new Response(JSON.stringify({ id: 55, username: 'Mahan', permalink: 'mahan' }), { status: 200 });
+      if (u.pathname === '/users/55/playlists') {
+        return new Response(JSON.stringify({ collection: [{ id: 101, title: 'Public', user: { id: 55 } }], next_href: null }), { status: 200 });
+      }
+      if (u.pathname === '/me/library/all') {
+        return new Response(
+          JSON.stringify({
+            collection: [
+              { playlist: { id: 202, title: 'Private Owned', user: { id: 55 } } },
+              { playlist: { id: 303, title: 'Other Liked', user: { id: 99 } } },
+            ],
+            next_href: null,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ collection: [], next_href: null }), { status: 200 });
+    });
+
+    const state = await libraryState(true);
+    expect(state.ownedPlaylistIds).toContain('101');
+    expect(state.ownedPlaylistIds).toContain('202');
+    expect(state.ownedPlaylistIds).not.toContain('303');
+  });
+
+  it('uses user likes_count for paginated likes and clears nextHref on empty pages', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/me') return new Response(JSON.stringify({ id: 55, username: 'Mahan' }), { status: 200 });
+      if (u.pathname === '/users/55') return new Response(JSON.stringify({ id: 55, username: 'Mahan', likes_count: 142 }), { status: 200 });
+      if (u.pathname === '/users/55/track_likes') {
+        const isPage2 = u.searchParams.get('offset') === 'empty';
+        if (isPage2) {
+          return new Response(JSON.stringify({ collection: [], next_href: 'https://api-v2.soundcloud.com/users/55/track_likes?offset=loop' }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            collection: [{ track: { id: 1, title: 'Liked 1', duration: 100000, user: { id: 2, username: 'A' } } }],
+            next_href: 'https://api-v2.soundcloud.com/users/55/track_likes?offset=empty',
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.pathname === '/stream') {
+        return new Response(JSON.stringify({ collection: [], next_href: 'https://api-v2.soundcloud.com/stream?offset=stuck' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ collection: [], next_href: null }), { status: 200 });
+    });
+
+    const p1 = await playlist('likes', 50);
+    expect(p1.trackCount).toBe(142);
+    expect(p1.nextHref).toBe('https://api-v2.soundcloud.com/users/55/track_likes?offset=empty');
+
+    const p2 = await playlist('likes', 50, p1.nextHref);
+    expect(p2.tracks).toEqual([]);
+    expect(p2.nextHref).toBeNull();
+
+    const feed = await streamFeed(35);
+    expect(feed.tracks).toEqual([]);
+    expect(feed.nextHref).toBeNull();
+  });
+
+  it('clears nextHref on empty comments and followers pages and does not retry resolve 404 anonymously', async () => {
+    let resolveCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/resolve') {
+        resolveCalls++;
+        return new Response('{}', { status: 404 });
+      }
+      if (u.pathname === '/tracks/99/comments') {
+        return new Response(
+          JSON.stringify({ collection: [], next_href: 'https://api-v2.soundcloud.com/tracks/99/comments?offset=loop' }),
+          { status: 200 },
+        );
+      }
+      if (u.pathname === '/users/99/followers') {
+        return new Response(
+          JSON.stringify({ collection: [], next_href: 'https://api-v2.soundcloud.com/users/99/followers?offset=loop' }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ collection: [] }), { status: 200 });
+    });
+
+    await expect(resolve('https://soundcloud.com/artist/missing')).rejects.toThrow(/404/);
+    expect(resolveCalls).toBe(1);
+
+    const c = await comments('99', 60);
+    expect(c.comments).toEqual([]);
+    expect(c.nextHref).toBeNull();
+
+    const f = await followers('99', 30);
+    expect(f.users).toEqual([]);
+    expect(f.nextHref).toBeNull();
+  });
+
+  it('userSummary only fetches user header and toptracks for fast progressive rendering', async () => {
+    const paths: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      paths.push(u.pathname);
+      if (u.pathname === '/users/77') {
+        return new Response(JSON.stringify({ id: 77, username: 'FastArtist', followers_count: 100 }), { status: 200 });
+      }
+      if (u.pathname === '/users/77/toptracks') {
+        return new Response(
+          JSON.stringify({
+            collection: [{ id: 501, title: 'Hit', duration: 180000, user: { id: 77, username: 'FastArtist' } }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const summary = await userSummary('77');
+    expect(summary.user.name).toBe('FastArtist');
+    expect(summary.topTracks.map((t) => t.id)).toEqual(['501']);
+    expect(paths.sort()).toEqual(['/users/77', '/users/77/toptracks']);
+  });
+
+  it('clears likes nextHref when page 1 already satisfies likes_count and includes likes_count in playlists()', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/me') return new Response(JSON.stringify({ id: 55, username: 'Mahan' }), { status: 200 });
+      if (u.pathname === '/users/55') return new Response(JSON.stringify({ id: 55, username: 'Mahan', likes_count: 1 }), { status: 200 });
+      if (u.pathname === '/users/55/track_likes') {
+        return new Response(
+          JSON.stringify({
+            collection: [{ track: { id: 10, title: 'Only Like', duration: 120000, user: { id: 2, username: 'A' } } }],
+            next_href: 'https://api-v2.soundcloud.com/users/55/track_likes?offset=bogus',
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ collection: [], next_href: null }), { status: 200 });
+    });
+
+    const liked = await playlist('likes', 50);
+    expect(liked.trackCount).toBe(1);
+    expect(liked.nextHref).toBeNull();
+
+    const list = await playlists();
+    expect(list.find((p) => p.id === 'likes')?.trackCount).toBe(1);
+  });
+
+  it('deduplicates repeated track entries inside a single streamFeed page', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/me') return new Response(JSON.stringify({ id: 55, username: 'Mahan' }), { status: 200 });
+      if (u.pathname === '/stream') {
+        return new Response(
+          JSON.stringify({
+            collection: [
+              { track: { id: 901, title: 'Same', duration: 120000, user: { id: 1, username: 'A' } } },
+              { track: { id: 901, title: 'Same', duration: 120000, user: { id: 1, username: 'A' } } },
+              { track: { id: 902, title: 'Other', duration: 120000, user: { id: 2, username: 'B' } } },
+            ],
+            next_href: null,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ collection: [], next_href: null }), { status: 200 });
+    });
+
+    const feed = await streamFeed(35);
+    expect(feed.tracks.map((t) => t.id)).toEqual(['901', '902']);
+  });
+
+  it('preserves upload vs repost activity metadata and actor in streamFeed', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/me') return new Response(JSON.stringify({ id: 55, username: 'Mahan' }), { status: 200 });
+      if (u.pathname === '/stream') {
+        return new Response(
+          JSON.stringify({
+            collection: [
+              {
+                type: 'track',
+                created_at: '2026-12-29T10:00:00Z',
+                user: { id: 1, username: 'FollowedArtist' },
+                track: { id: 1001, title: 'New Release', duration: 150000, user: { id: 1, username: 'FollowedArtist' } },
+              },
+              {
+                type: 'track-repost',
+                created_at: '2026-12-29T09:00:00Z',
+                user: { id: 1, username: 'FollowedArtist' },
+                track: { id: 1002, title: 'Doomsday', duration: 140000, user: { id: 2, username: 'Rxmtin' } },
+              },
+            ],
+            next_href: null,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ collection: [], next_href: null }), { status: 200 });
+    });
+
+    const feed = await streamFeed(35);
+    expect(feed.trackActivity?.['1001']).toEqual({
+      kind: 'upload',
+      by: 'FollowedArtist',
+      byId: '1',
+      at: '2026-12-29T10:00:00Z',
+    });
+    expect(feed.trackActivity?.['1002']).toEqual({
+      kind: 'repost',
+      by: 'FollowedArtist',
+      byId: '1',
+      byList: ['FollowedArtist'],
+      at: '2026-12-29T09:00:00Z',
+    });
+  });
+
+  it('prefers direct upload metadata when a newer repost of the same track appears first in streamFeed', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/me') return new Response(JSON.stringify({ id: 55, username: 'Mahan' }), { status: 200 });
+      if (u.pathname === '/stream') {
+        return new Response(
+          JSON.stringify({
+            collection: [
+              {
+                type: 'track-repost',
+                created_at: '2026-12-29T15:34:01Z',
+                user: { id: 2, username: 'NoTsH' },
+                track: { id: 2466440010, title: 'Risk', duration: 129000, user: { id: 1, username: 'Aminak' } },
+              },
+              {
+                type: 'track',
+                created_at: '2026-12-29T12:00:00Z',
+                user: { id: 1, username: 'Aminak' },
+                track: { id: 2466440010, title: 'Risk', duration: 129000, user: { id: 1, username: 'Aminak' } },
+              },
+            ],
+            next_href: null,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ collection: [], next_href: null }), { status: 200 });
+    });
+
+    const feed = await streamFeed(35);
+    expect(feed.tracks).toHaveLength(1);
+    expect(feed.trackActivity?.['2466440010']).toEqual({
+      kind: 'upload',
+      by: 'Aminak',
+      byId: '1',
+      byList: ['NoTsH'],
+      at: '2026-12-29T12:00:00Z',
+    });
+  });
+
+  it('collects all unique reposters in byList when multiple artists repost the same track', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/me') return new Response(JSON.stringify({ id: 55, username: 'Mahan' }), { status: 200 });
+      if (u.pathname === '/stream') {
+        return new Response(
+          JSON.stringify({
+            collection: [
+              {
+                type: 'track-repost',
+                created_at: '2026-12-29T16:00:00Z',
+                user: { id: 10, username: 'NoTsH' },
+                track: { id: 3001, title: 'Shared', duration: 150000, user: { id: 99, username: 'Creator' } },
+              },
+              {
+                type: 'track-repost',
+                created_at: '2026-12-29T15:00:00Z',
+                user: { id: 11, username: 'Kixty' },
+                track: { id: 3001, title: 'Shared', duration: 150000, user: { id: 99, username: 'Creator' } },
+              },
+              {
+                type: 'track-repost',
+                created_at: '2026-12-29T14:00:00Z',
+                user: { id: 10, username: 'notsh' },
+                track: { id: 3001, title: 'Shared', duration: 150000, user: { id: 99, username: 'Creator' } },
+              },
+            ],
+            next_href: null,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ collection: [], next_href: null }), { status: 200 });
+    });
+
+    const feed = await streamFeed(35);
+    expect(feed.tracks).toHaveLength(1);
+    expect(feed.trackActivity?.['3001']).toEqual({
+      kind: 'repost',
+      by: 'NoTsH',
+      byId: '10',
+      byList: ['NoTsH', 'Kixty'],
+      at: '2026-12-29T16:00:00Z',
+    });
   });
 });

@@ -351,6 +351,15 @@ export async function fetchSoundCloudPlaylist(
   return res;
 }
 
+export async function fetchSoundCloudUserSummary(userId: string): Promise<{
+  user: SoundCloudUser;
+  topTracks: SoundCloudTrack[];
+}> {
+  const res = await bridge().call('soundcloud.userSummary', { userId }, { timeoutMs: 25_000 });
+  res.topTracks.forEach(rememberSoundCloudTrack);
+  return res;
+}
+
 export async function fetchSoundCloudUser(userId: string): Promise<{
   user: SoundCloudUser;
   tracks: SoundCloudTrack[];

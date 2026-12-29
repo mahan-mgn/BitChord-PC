@@ -42,11 +42,17 @@ vi.mock('@/extension/bridge', () => ({
   getBridge: () => mockBridge,
 }));
 vi.mock('@/extension/useExtension', () => ({ extensionQueryKey: ['extension'] }));
-vi.mock('@/extension/useSoundCloudAuth', () => ({ soundCloudSupported: () => true }));
+vi.mock('@/extension/useSoundCloudAuth', () => ({
+  soundCloudAuthQueryKey: ['soundcloud', 'auth'],
+  soundCloudSupported: () => true,
+}));
 vi.mock('@/extension/useYtAuth', () => ({ ensureYtAuth: async () => ({ signedIn: true }) }));
 vi.mock('@/lib/queryClient', () => ({
   queryClient: {
-    getQueryData: () => ({ info: { capabilities: ['yt.stats', 'soundcloud'] }, bridge: mockBridge }),
+    getQueryData: (key: unknown) =>
+      Array.isArray(key) && key[0] === 'soundcloud'
+        ? undefined
+        : { info: { capabilities: ['yt.stats', 'soundcloud'] }, bridge: mockBridge },
     invalidateQueries: async (opts: { queryKey: unknown }) => {
       invalidatedKeys.push(opts.queryKey);
     },

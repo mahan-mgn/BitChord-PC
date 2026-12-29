@@ -10,7 +10,9 @@ import type {
   SoundCloudUsersPage,
 } from '@bitchord/shared/bridge';
 import { queryOptions, useInfiniteQuery, useMutation, useQuery, type InfiniteData } from '@tanstack/react-query';
-import { useSoundCloudAvailable, useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
+import { useMemo } from 'react';
+import { useSoundCloudAuth, useSoundCloudAvailable, useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
+import { mergeSoundCloudHistory, useSoundCloudLocalHistory } from './localHistory';
 import { queryClient } from '@/lib/queryClient';
 import {
   createSoundCloudPlaylist,
@@ -31,6 +33,7 @@ import {
   fetchSoundCloudSuggestions,
   fetchSoundCloudTrackDetails,
   fetchSoundCloudUser,
+  fetchSoundCloudUserSummary,
   fetchSoundCloudUserFollowings,
   fetchSoundCloudWaveform,
   getSoundCloudPlaylistMeta,
@@ -65,6 +68,7 @@ export const soundCloudKeys = {
   suggestions: (query: string) => ['soundcloud', 'suggestions', query] as const,
   resolve: (url: string) => ['soundcloud', 'resolve', url] as const,
   playlist: (id: string) => ['soundcloud', 'playlist', id] as const,
+  userSummary: (id: string) => ['soundcloud', 'userSummary', id] as const,
   user: (id: string) => ['soundcloud', 'user', id] as const,
   playlists: ['soundcloud', 'library', 'playlists'] as const,
   libraryState: ['soundcloud', 'library', 'state'] as const,
@@ -99,6 +103,10 @@ export function soundCloudPlaylistQuery(id: string) {
     queryFn: () => fetchSoundCloudPlaylist(id),
     staleTime: 5 * 60_000,
     enabled: Boolean(id),
+    retry: (count, error) => {
+      if (error instanceof Error && /SoundCloud API HTTP 40[04]\b/i.test(error.message)) return false;
+      return count < 2;
+    },
   });
 }
 
@@ -153,6 +161,16 @@ export function useSoundCloudPlaylist(id: string) {
   const available = useSoundCloudAvailable();
   return useQuery({
     ...soundCloudPlaylistQuery(id),
+    enabled: available && Boolean(id),
+  });
+}
+
+export function useSoundCloudUserSummary(id: string) {
+  const available = useSoundCloudAvailable();
+  return useQuery({
+    queryKey: soundCloudKeys.userSummary(id),
+    queryFn: () => fetchSoundCloudUserSummary(id),
+    staleTime: 5 * 60_000,
     enabled: available && Boolean(id),
   });
 }
@@ -314,12 +332,20 @@ export function useInfiniteSoundCloudLikedTracks(limit = 50, enabled = true) {
 
 export function useSoundCloudHistory(enabled = true) {
   const signedIn = useSoundCloudSignedIn();
-  return useQuery({
+  const scAuth = useSoundCloudAuth();
+  const userId = scAuth.state === 'ready' ? scAuth.auth.user?.id ?? null : null;
+  const localTracks = useSoundCloudLocalHistory((s) => (userId ? s.byUser[userId] : undefined));
+  const query = useQuery({
     queryKey: soundCloudKeys.history,
     queryFn: () => fetchSoundCloudHistory(50),
     enabled: signedIn && enabled,
     staleTime: 2 * 60_000,
   });
+  const data = useMemo(() => {
+    if (!query.data && (!localTracks || localTracks.length === 0)) return undefined;
+    return mergeSoundCloudHistory(localTracks, query.data, 50);
+  }, [localTracks, query.data]);
+  return { ...query, data };
 }
 
 export function useSoundCloudReposts(enabled = true) {

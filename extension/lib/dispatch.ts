@@ -174,6 +174,11 @@ export function createDispatcher(host: DispatchHost): (request: BridgeRequest) =
           const { playlistId, limit, cursor } = (request as BridgeRequest<'soundcloud.playlist'>).params;
           return okResponse<'soundcloud.playlist'>(request.id, await soundcloud.playlist(playlistId, limit, cursor));
         }
+        case 'soundcloud.userSummary':
+          return okResponse<'soundcloud.userSummary'>(
+            request.id,
+            await soundcloud.userSummary((request as BridgeRequest<'soundcloud.userSummary'>).params.userId),
+          );
         case 'soundcloud.user':
           return okResponse<'soundcloud.user'>(
             request.id,

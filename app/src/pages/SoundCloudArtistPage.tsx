@@ -42,6 +42,7 @@ import {
   useSoundCloudLibraryState,
   useSoundCloudRelatedArtists,
   useSoundCloudUser,
+  useSoundCloudUserSummary,
   useSoundCloudUserFollowings,
 } from '@/data/soundcloud/queries';
 import { desktop } from '@/desktop';
@@ -332,6 +333,7 @@ export default function SoundCloudArtistPage() {
   const scSignedIn = scAuth.state === 'ready' && scAuth.auth.signedIn;
   const scMeId = scAuth.state === 'ready' ? scAuth.auth.user?.id ?? null : null;
   const isOwnProfile = Boolean(scMeId && scMeId === id);
+  const summary = useSoundCloudUserSummary(id);
   const profile = useSoundCloudUser(id);
   const followersQuery = useSoundCloudFollowers(id, tab === 'followers');
   const followingsQuery = useSoundCloudUserFollowings(id, tab === 'following');
@@ -361,19 +363,19 @@ export default function SoundCloudArtistPage() {
   }, [followingsQuery.data?.nextHref]);
 
   if (extension.state === 'missing') return <NeedsExtension what="SoundCloud" />;
-  if (profile.isError) return <LoadError error={profile.error} onRetry={() => void profile.refetch()} />;
-  if (!profile.data) return <ArtistSkeleton />;
+  const hasAnyProfile = Boolean(profile.data || summary.data);
+  if (!hasAnyProfile && profile.isError) return <LoadError error={profile.error} onRetry={() => { void summary.refetch(); void profile.refetch(); }} />;
+  if (!hasAnyProfile) return <ArtistSkeleton />;
 
-  const {
-    user,
-    tracks,
-    topTracks = [],
-    playlists,
-    likes = [],
-    likedPlaylists = [],
-    reposts = [],
-    repostedPlaylists = [],
-  } = profile.data;
+  const isLoadingFullProfile = !profile.data;
+  const user = profile.data?.user ?? summary.data!.user;
+  const tracks = profile.data?.tracks ?? [];
+  const topTracks = profile.data?.topTracks ?? summary.data?.topTracks ?? [];
+  const playlists = profile.data?.playlists ?? [];
+  const likes = profile.data?.likes ?? [];
+  const likedPlaylists = profile.data?.likedPlaylists ?? [];
+  const reposts = profile.data?.reposts ?? [];
+  const repostedPlaylists = profile.data?.repostedPlaylists ?? [];
 
   const visibleTracks = filterVisibleSoundCloudTracks(tracks, hidePreviews);
   const visibleTopTracks = filterVisibleSoundCloudTracks(topTracks, hidePreviews);
@@ -473,11 +475,11 @@ export default function SoundCloudArtistPage() {
   const tabs: { id: ArtistTab; label: string; count?: number | null }[] = [
     { id: 'all', label: 'All' },
     { id: 'popular', label: 'Popular tracks', count: popularTrackRows.length },
-    { id: 'tracks', label: 'Tracks', count: tracksTabCount },
-    { id: 'albums', label: 'Albums', count: albumItems.length },
-    { id: 'playlists', label: 'Playlists', count: playlistItems.length },
-    { id: 'reposts', label: 'Reposts', count: repostsTotal },
-    { id: 'likes', label: 'Likes', count: headerLikes ?? likesTotal },
+    { id: 'tracks', label: 'Tracks', count: isLoadingFullProfile ? user.trackCount : tracksTabCount },
+    { id: 'albums', label: 'Albums', count: isLoadingFullProfile ? null : albumItems.length },
+    { id: 'playlists', label: 'Playlists', count: isLoadingFullProfile ? null : playlistItems.length },
+    { id: 'reposts', label: 'Reposts', count: isLoadingFullProfile ? null : repostsTotal },
+    { id: 'likes', label: 'Likes', count: isLoadingFullProfile ? user.likesCount : (headerLikes ?? likesTotal) },
     { id: 'followers', label: 'Followers', count: user.followersCount },
     { id: 'following', label: 'Following', count: user.followingsCount },
   ];
@@ -552,8 +554,8 @@ export default function SoundCloudArtistPage() {
           <ShareIcon size={17} />
         </button>
 
-        <div className="relative size-full bg-joe">
-          {user.avatarUrl && (
+        <div className="relative size-full bg-[radial-gradient(ellipse_at_50%_30%,color-mix(in_srgb,#ff5500_18%,var(--joe)),var(--joe)_68%)]">
+          {user.avatarUrl && !/sndcdn\.com\/images\/default_avatar/i.test(user.avatarUrl) && (
             <img
               key={user.avatarUrl}
               ref={(img) => {
@@ -679,6 +681,13 @@ export default function SoundCloudArtistPage() {
           );
         })}
       </nav>
+
+      {isLoadingFullProfile && (
+        <div className="mx-(--body-gutter) mt-3 inline-flex items-center gap-2 type-callout text-secondary" role="status">
+          <Loader2 size={14} className="animate-spin" />
+          <span>Loading full discography…</span>
+        </div>
+      )}
 
       {tab === 'all' && (
         <>
