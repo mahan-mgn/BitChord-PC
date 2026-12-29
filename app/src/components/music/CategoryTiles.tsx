@@ -140,8 +140,12 @@ export function CategoryTiles({ groups }: { groups: CategoryGroup[] }) {
       {groups.map((group) => (
         <section key={group.title} className="pt-3" aria-label={group.title}>
           <h2 className="mx-(--body-gutter) type-title-2-emphasized">{group.title}</h2>
-          {/* 4 columns at ≥1000px, gap 20px (report §6); 3, then 2, below. */}
-          <ul className="mx-(--body-gutter) mt-3 mb-8 grid grid-cols-4 gap-5 max-lg:grid-cols-3 max-[607px]:grid-cols-2 max-[607px]:gap-2.5">
+          {/* 4 columns at ≥1000px (or 3 when a group holds 6 tiles so rows stay balanced 3+3). */}
+          <ul
+            className={`mx-(--body-gutter) mt-3 mb-8 grid gap-5 max-[607px]:grid-cols-2 max-[607px]:gap-2.5 ${
+              group.categories.length === 6 ? 'grid-cols-3' : 'grid-cols-4 max-lg:grid-cols-3'
+            }`}
+          >
             {group.categories.map((category) => (
               <CategoryTile key={`${category.title}-${category.link.params}`} category={category} />
             ))}

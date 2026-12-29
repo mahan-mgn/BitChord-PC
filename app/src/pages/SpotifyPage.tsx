@@ -1,4 +1,5 @@
 import { PageHeader } from '@/components/PageHeader';
+import { config } from '@/config';
 import { SquareLockup } from '@/components/music/Lockups';
 import { EmptyState, LoadError, NeedsExtension, stateStyles } from '@/components/music/States';
 import type { MusicItem } from '@/data/music/types';
@@ -32,9 +33,19 @@ export default function SpotifyPage() {
   const state = auth.auth;
   if (!state.signedIn) {
     const [title, detail] = !state.browserSignedIn
-      ? ['Sign in to Spotify', 'BitChord uses the Spotify account this browser is signed in to, through the extension.']
+      ? [
+          'Sign in to Spotify',
+          config.desktop
+            ? 'Sign in to access your Spotify playlists and Liked Songs.'
+            : 'BitChord uses the Spotify account this browser is signed in to, through the extension.',
+        ]
       : !state.connected
-        ? ['Spotify is disconnected', 'You’re signed in to Spotify in this browser. Connect to see your playlists here.']
+        ? [
+            'Spotify is disconnected',
+            config.desktop
+              ? 'You’re signed in to Spotify. Connect to see your playlists here.'
+              : 'You’re signed in to Spotify in this browser. Connect to see your playlists here.',
+          ]
         : ['Couldn’t read your Spotify account', state.problem ?? 'Spotify didn’t answer.'];
     return (
       <>

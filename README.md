@@ -43,7 +43,7 @@
 | Area | Additions & Enhancements |
 | :--- | :--- |
 | **Native SoundCloud Experience** | Dedicated **Catalog Switcher** plus full SoundCloud pages — Home/Explore, Stream, Library, Artist, Playlist, Genre, Related Tracks, and **Behind the Track** views — backed by a dedicated SoundCloud API & query layer. |
-| **Comments & Account Bridge** | Slide-out **SoundCloud Comments Panel**, account status banner, and seamless authentication handling through the companion browser extension bridge (`useSoundCloudAuth` / `extension/lib/soundcloud.ts`). |
+| **Comments & Account Bridge** | Slide-out **SoundCloud Comments Panel**, account status banner, desktop built-in sign-in window & `desktop/src/soundcloudBridge.ts` (hidden session bridge for writes & silent JWT refresh), plus browser extension compatibility (`useSoundCloudAuth` / `extension/lib/soundcloud.ts`). |
 | **Offline Media Tagging** | Custom `mediaTagger` and desktop `mediaTags` pipeline so downloaded tracks preserve clean metadata and cover artwork. |
 | **Performance & UX Refinements** | Improved window management, history reporting, scrubber responsiveness, and playback engine integration across both YouTube Music and SoundCloud queues. |
 | **Automated Sync & Windows Releases** | Daily GitHub Actions workflow (`upstream-sync.yml`) merges new upstream releases while preserving SoundCloud & performance changes, and publishes Windows installers with SHA-256 checksums via `custom-release.yml`. |
@@ -102,6 +102,8 @@ cd BitChord-PC
 pnpm install
 pnpm start
 ```
+
+> **Production builds:** Copy `app/.env.example` to `app/.env.local` and set `VITE_PARTY_SERVER_URL` (required for `pnpm build` / `vite build`). Optional desktop build variables in `app/.env.local`: `BITCHORD_ADDON_AUTH_URL`, `BITCHORD_LASTFM_API_KEY`, and `BITCHORD_LASTFM_SECRET`.
 
 Common workspace commands:
 

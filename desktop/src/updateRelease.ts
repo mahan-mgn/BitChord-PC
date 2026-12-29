@@ -4,7 +4,7 @@
  * of its installers this machine takes. updates.ts does the fetching,
  * downloading and installing.
  *
- * Releases come from this repository only (TeamBitChord/BitChord-PC): the
+ * Releases come from this repository only (mahan-mgn/BitChord-PC): the
  * Android app's releases in kushagrasinghx/BitChord carry their own
  * version numbers and never a desktop installer to update to.
  */

@@ -1,4 +1,5 @@
 import { Heart, User } from 'lucide-react';
+import { config } from '@/config';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { stateStyles } from '@/components/music/States';
 import {
@@ -135,7 +136,12 @@ export function SoundCloudAccountBanner({ showLikedLink = true }: { showLikedLin
   const [detail, action] = !state.browserSignedIn
     ? ['Sign in to SoundCloud to access your Stream, Likes, Reposts, Following and playlists.', 'Sign In']
     : !state.connected
-      ? ['You’re signed in to SoundCloud in this browser. Connect to show your library and stream here.', 'Connect']
+      ? [
+          config.desktop
+            ? 'You’re signed in to SoundCloud. Connect to show your library and stream here.'
+            : 'You’re signed in to SoundCloud in this browser. Connect to show your library and stream here.',
+          'Connect',
+        ]
       : [state.problem ?? 'Couldn’t read your SoundCloud account.', 'Try Again'];
 
   return (

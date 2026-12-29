@@ -8,6 +8,13 @@ import { useBrowse, useYouTubeReady } from '@/data/music/queries';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
 import { seeAllGrid, seeAllTracks } from './pageStyles';
 
+const FALLBACK_BROWSE_TITLES: Record<string, string> = {
+  FEmusic_new_releases_albums: 'New Releases',
+  FEmusic_new_releases_videos: 'New Music Videos',
+  FEmusic_moods_and_genres: 'Moods & Genres',
+  FEmusic_charts: 'Charts',
+};
+
 /** See All, moods and genres: a grid, a song list, or shelves, whichever the page is. */
 export default function BrowsePage() {
   const browseId = decodeURIComponent(useParams().id ?? '');
@@ -20,7 +27,7 @@ export default function BrowsePage() {
   if (!browse.data) return <PlainSkeleton />;
 
   const page = browse.data;
-  const title = page.title || 'Browse';
+  const title = page.title || FALLBACK_BROWSE_TITLES[browseId] || 'Browse';
   const empty = !page.grid.length && !page.tracks.length && !page.shelves.length;
   return (
     <>

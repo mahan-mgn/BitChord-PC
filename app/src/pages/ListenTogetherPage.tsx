@@ -2,6 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Check, Copy, Crown, LogOut, UserMinus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
+import { config } from '@/config';
 import { PageHeader } from '@/components/PageHeader';
 import { useSignedIn } from '@/data/music/queries';
 import { cleanCode, inviteUrl } from '@/party/invite';
@@ -65,8 +66,9 @@ export default function ListenTogetherPage() {
 function SignInFirst() {
   return (
     <p className={`${settingsUi.footer} mb-4`}>
-      Listen Together uses your YouTube Music account for your name and picture in the party. Sign in on music.youtube.com,
-      then come back.
+      {config.desktop
+        ? 'Listen Together uses your YouTube Music account for your name and picture in the party. Sign in from the sidebar, then come back.'
+        : 'Listen Together uses your YouTube Music account for your name and picture in the party. Sign in on music.youtube.com, then come back.'}
     </p>
   );
 }

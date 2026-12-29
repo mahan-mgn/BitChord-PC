@@ -167,6 +167,7 @@ function SoundCloudHomeFeed() {
               isFetchingNextPage={stream.isFetchingNextPage}
               isError={stream.isFetchNextPageError}
               onLoadMore={() => void stream.fetchNextPage()}
+              autoLoad={false}
               label="Load more from Stream"
             />
           </>
@@ -366,16 +367,6 @@ function SoundCloudHomeFeed() {
           {scSignedIn && streamPlaylists.length > 0 && (
             <Shelves
               shelves={[{ title: 'From Your Stream', strapline: null, layout: 'square', items: streamPlaylists, seeAll: null }]}
-            />
-          )}
-          {scSignedIn && (streamTracks.length > 0 || streamPlaylists.length > 0) && (
-            <LoadMoreFooter
-              hasNextPage={stream.hasNextPage}
-              isFetchingNextPage={stream.isFetchingNextPage}
-              isError={stream.isFetchNextPageError}
-              onLoadMore={() => void stream.fetchNextPage()}
-              autoLoad={false}
-              label="Load more from Stream"
             />
           )}
           {topTracks.length > 0 && (

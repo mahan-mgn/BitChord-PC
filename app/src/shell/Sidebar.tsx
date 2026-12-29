@@ -91,12 +91,14 @@ function SectionNavLink({
   to,
   end,
   className,
+  activeOverride,
   onNavigate,
   children,
 }: {
   to: string;
   end?: boolean;
   className: string;
+  activeOverride?: boolean;
   onNavigate: () => void;
   children: React.ReactNode;
 }) {
@@ -105,22 +107,38 @@ function SectionNavLink({
   const targetPath = target.split(/[?#]/)[0] ?? target;
   const sameHref = `${location.pathname}${location.search}` === target;
 
+  const handleClick = (e: MouseEvent<HTMLAnchorElement>) => {
+    if (sameHref) {
+      e.preventDefault();
+      scrollPageToTop();
+      if (targetPath === '/search') {
+        document.querySelector<HTMLInputElement>('main input[type="search"]')?.focus();
+      }
+    }
+    onNavigate();
+  };
+
+  if (activeOverride) {
+    return (
+      <PrefetchLink
+        to={target}
+        state={{ restoreScroll: true }}
+        className={className}
+        aria-current="page"
+        onClick={handleClick}
+      >
+        {children}
+      </PrefetchLink>
+    );
+  }
+
   return (
     <PrefetchNavLink
       to={target}
       end={end}
       state={{ restoreScroll: true }}
       className={className}
-      onClick={(e: MouseEvent<HTMLAnchorElement>) => {
-        if (sameHref) {
-          e.preventDefault();
-          scrollPageToTop();
-          if (targetPath === '/search') {
-            document.querySelector<HTMLInputElement>('main input[type="search"]')?.focus();
-          }
-        }
-        onNavigate();
-      }}
+      onClick={handleClick}
     >
       {children}
     </PrefetchNavLink>
@@ -161,14 +179,40 @@ const SC_LIBRARY: NavItem[] = [
 
 /** Library and Playlists when SoundCloud is the active primary catalog. */
 function SoundCloudLibraryNav({ onNavigate }: { onNavigate: () => void }) {
+  const location = useLocation();
   const signedIn = useSoundCloudSignedIn();
   const playlists = useSoundCloudPlaylists();
   const activeSource = usePlayer((s) => (s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null));
   const playing = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
+  const isLikesRoute = location.pathname === '/soundcloud/playlist/likes';
+  const isStreamRoute = location.pathname === '/soundcloud/stream';
   return (
     <>
       <h2 className={sectionHeader}>Library</h2>
-      <NavList items={signedIn ? SC_LIBRARY : DOWNLOADS_ONLY} onNavigate={onNavigate} />
+      {signedIn ? (
+        <ul className={list}>
+          {SC_LIBRARY.map(({ to, label, Icon }) => {
+            const activeOverride =
+              (to === '/library/songs' && isLikesRoute) ||
+              (to === '/library/made-for-you' && isStreamRoute);
+            return (
+              <li key={to}>
+                <SectionNavLink
+                  to={to}
+                  className={item}
+                  activeOverride={activeOverride}
+                  onNavigate={onNavigate}
+                >
+                  <Icon size={24} className={icon} />
+                  <span className={navLabel}>{label}</span>
+                </SectionNavLink>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <NavList items={DOWNLOADS_ONLY} onNavigate={onNavigate} />
+      )}
       {signedIn && (
         <>
           <h2 className={sectionHeader}>Playlists</h2>
@@ -190,8 +234,12 @@ function SoundCloudLibraryNav({ onNavigate }: { onNavigate: () => void }) {
                       className={item}
                       onNavigate={onNavigate}
                     >
-                      <span className={icon}>
-                        <ListMusic size={17} strokeWidth={1.8} />
+                      <span className={playlist.artworkUrl ? 'size-6 flex-none overflow-hidden rounded-[6px]' : icon}>
+                        {playlist.artworkUrl ? (
+                          <Artwork src={playlist.artworkUrl} displayWidth={48} radius="6px" />
+                        ) : (
+                          <ListMusic size={17} strokeWidth={1.8} />
+                        )}
                       </span>
                       <span className={navLabel}>{playlist.title}</span>
                       {isCurrent && (

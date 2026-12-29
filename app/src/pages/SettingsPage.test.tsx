@@ -76,11 +76,11 @@ describe('SettingsPage colophon', () => {
 
     const githubLink = Array.from(footer!.querySelectorAll('a')).find((a) => a.textContent === 'GitHub')!;
     act(() => githubLink.click());
-    expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/TeamBitChord/BitChord-PC');
+    expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/mahan-mgn/BitChord-PC');
 
     const devLink = Array.from(footer!.querySelectorAll('a')).find((a) => a.textContent === 'Developer')!;
     act(() => devLink.click());
-    expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/TeamBitChord/BitChord-PC/graphs/contributors');
+    expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/mahan-mgn/BitChord-PC/graphs/contributors');
 
     const input = host.querySelector('input[aria-label="Search settings"]') as HTMLInputElement;
     act(() => {

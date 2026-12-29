@@ -1,12 +1,13 @@
 import { ChevronRight } from 'lucide-react';
 import { useState, type ComponentType } from 'react';
 import { FaChrome, FaFirefoxBrowser } from 'react-icons/fa';
-import { SiDiscord, SiSpotify, SiYoutubemusic } from 'react-icons/si';
+import { SiDiscord, SiSoundcloud, SiSpotify, SiYoutubemusic } from 'react-icons/si';
 import type { Capability } from '@bitchord/shared/bridge';
 import { PageHeader } from '@/components/PageHeader';
 import { config } from '@/config';
 import { useExtension, type ExtensionStatus } from '@/extension/useExtension';
 import { downloadUrl, useExtensionUpdate, usePublishedExtension, type PublishedExtension } from '@/extension/useExtensionUpdate';
+import { useSoundCloudAuth, type SoundCloudAuthStatus } from '@/extension/useSoundCloudAuth';
 import { useYtAuth, type YtAuthStatus } from '@/extension/useYtAuth';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { DiscordIntegration, SpotifyIntegration } from './IntegrationSettings';
@@ -85,6 +86,7 @@ interface Integration {
 
 const INTEGRATIONS: Integration[] = [
   { name: 'YouTube Music', Icon: SiYoutubemusic, color: '#ff0033', capability: 'yt', ready: 'Playback ready · not signed in' },
+  { name: 'SoundCloud', Icon: SiSoundcloud, color: '#ff5500', capability: 'soundcloud', ready: 'Not signed in' },
   { name: 'Spotify', Icon: SiSpotify, color: '#1ed760', capability: 'spotify', ready: 'Not connected' },
   { name: 'Discord', Icon: SiDiscord, color: '#5865f2', capability: 'discord', ready: 'Off' },
 ];
@@ -98,12 +100,30 @@ function youtubeStatus(auth: YtAuthStatus): string | null {
   return active ? `Signed in as ${active.name}` : 'Signed in · no account could be read';
 }
 
+function soundCloudStatus(auth: SoundCloudAuthStatus): string | null {
+  if (auth.state !== 'ready') return null;
+  const { browserSignedIn, connected, signedIn, user, problem } = auth.auth;
+  if (signedIn && user) return problem ? `Signed in · ${problem}` : `Signed in as ${user.name}`;
+  if (!browserSignedIn) return 'Not signed in';
+  if (!connected) return 'Disconnected';
+  return problem ?? 'Not signed in';
+}
+
 /** One integration's state, honest about what this extension version can do. */
-function integrationStatus(status: ExtensionStatus, integration: Integration, auth: YtAuthStatus): string {
+function integrationStatus(
+  status: ExtensionStatus,
+  integration: Integration,
+  auth: YtAuthStatus,
+  scAuth: SoundCloudAuthStatus,
+): string {
   if (status.state === 'checking') return 'Checking…';
   if (status.state === 'missing') return 'Needs the extension';
   if (!status.extension.info.capabilities.includes(integration.capability)) return 'Not available in this version yet';
-  return (integration.capability === 'yt' && youtubeStatus(auth)) || integration.ready;
+  return (
+    (integration.capability === 'yt' && youtubeStatus(auth)) ||
+    (integration.capability === 'soundcloud' && soundCloudStatus(scAuth)) ||
+    integration.ready
+  );
 }
 
 export default function ExtensionPage() {
@@ -111,6 +131,8 @@ export default function ExtensionPage() {
   const update = useExtensionUpdate();
   const DOWNLOADS = downloadsFor(usePublishedExtension());
   const auth = useYtAuth();
+  const scAuth = useSoundCloudAuth();
+  const isDesktop = config.desktop;
   const [chosen, setChosen] = useState<Browser | null>(null);
   const [updating, setUpdating] = useState(false);
   const downloads = [...DOWNLOADS].sort((a, b) => Number(b.browser === currentBrowser) - Number(a.browser === currentBrowser));
@@ -121,7 +143,7 @@ export default function ExtensionPage() {
 
   return (
     <div className={settingsUi.centered}>
-      <PageHeader title="BitChord Extension" back fallback="/settings" />
+      <PageHeader title={isDesktop ? 'Desktop Bridge' : 'BitChord Extension'} back fallback="/settings" />
       <div className={settingsUi.body}>
         <section className={settingsUi.group} aria-live="polite">
           <div className={settingsUi.row}>
@@ -132,12 +154,12 @@ export default function ExtensionPage() {
               {status.state === 'present' && (
                 <>
                   <span className={settingsUi.dot} aria-hidden="true" />
-                  Installed · v{status.extension.info.version}
+                  {isDesktop ? `Built-in · v${status.extension.info.version}` : `Installed · v${status.extension.info.version}`}
                 </>
               )}
             </span>
           </div>
-          {update.state !== 'unknown' && (
+          {!isDesktop && update.state !== 'unknown' && (
             <div className={settingsUi.row}>
               <span>Latest</span>
               <span className={settingsUi.value}>
@@ -150,13 +172,16 @@ export default function ExtensionPage() {
             <div className={settingsUi.row}>
               <span>Connection</span>
               <span className={settingsUi.value}>
-                {status.extension.bridge.transport === 'external' ? 'Direct' : 'Page relay'} ·{' '}
-                {status.extension.info.browser === 'firefox' ? 'Firefox' : 'Chromium'}
+                {isDesktop
+                  ? 'Native Electron IPC'
+                  : `${status.extension.bridge.transport === 'external' ? 'Direct' : 'Page relay'} · ${
+                      status.extension.info.browser === 'firefox' ? 'Firefox' : 'Chromium'
+                    }`}
               </span>
             </div>
           )}
         </section>
-        {update.state === 'available' && (
+        {!isDesktop && update.state === 'available' && (
           <>
             <a
               className={`${settingsUi.group} ${settingsUi.download} mt-3`}
@@ -184,40 +209,45 @@ export default function ExtensionPage() {
           </>
         )}
         <p className={settingsUi.footer}>
-          The extension does the networking and sign-in work a web page isn’t allowed to do. Addons and most lyric
-          providers work without it.
+          {isDesktop
+            ? 'The desktop app runs its own built-in bridge in the main process, so no browser extension is required.'
+            : 'The extension does the networking and sign-in work a web page isn’t allowed to do. Addons and most lyric providers work without it.'}
         </p>
 
-        <h2 className={settingsUi.sectionHeader}>Get the extension</h2>
-        <section className={settingsUi.group}>
-          {downloads.map(({ browser, title, detail, href, Icon }) => (
-            <a
-              key={browser}
-              className={settingsUi.download}
-              href={href}
-              download
-              onClick={() => setChosen(browser)}
-            >
-              <Icon size={28} className="text-primary" />
-              <span className={settingsUi.downloadText}>
-                <span className={settingsUi.downloadTitle}>{title}</span>
-                <span className={settingsUi.downloadDetail}>
-                  {detail}
-                  {browser === currentBrowser && ' · This browser'}
-                </span>
-              </span>
-              <ChevronRight size={16} strokeWidth={2.4} className={settingsUi.chevron} />
-            </a>
-          ))}
-        </section>
-        {steps ? (
-          <ol className={settingsUi.steps}>
-            {steps.map((step) => (
-              <li key={step}>{step}</li>
-            ))}
-          </ol>
-        ) : (
-          <p className={settingsUi.footer}>Pick your browser to download the extension and see how to install it.</p>
+        {!isDesktop && (
+          <>
+            <h2 className={settingsUi.sectionHeader}>Get the extension</h2>
+            <section className={settingsUi.group}>
+              {downloads.map(({ browser, title, detail, href, Icon }) => (
+                <a
+                  key={browser}
+                  className={settingsUi.download}
+                  href={href}
+                  download
+                  onClick={() => setChosen(browser)}
+                >
+                  <Icon size={28} className="text-primary" />
+                  <span className={settingsUi.downloadText}>
+                    <span className={settingsUi.downloadTitle}>{title}</span>
+                    <span className={settingsUi.downloadDetail}>
+                      {detail}
+                      {browser === currentBrowser && ' · This browser'}
+                    </span>
+                  </span>
+                  <ChevronRight size={16} strokeWidth={2.4} className={settingsUi.chevron} />
+                </a>
+              ))}
+            </section>
+            {steps ? (
+              <ol className={settingsUi.steps}>
+                {steps.map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ol>
+            ) : (
+              <p className={settingsUi.footer}>Pick your browser to download the extension and see how to install it.</p>
+            )}
+          </>
         )}
 
         <h2 className={settingsUi.sectionHeader}>Integrations</h2>
@@ -233,7 +263,7 @@ export default function ExtensionPage() {
               ) : status.state === 'present' && integration.capability === 'discord' ? (
                 <DiscordIntegration />
               ) : (
-                <span className={settingsUi.value}>{integrationStatus(status, integration, auth)}</span>
+                <span className={settingsUi.value}>{integrationStatus(status, integration, auth, scAuth)}</span>
               )}
             </div>
           ))}
@@ -242,7 +272,9 @@ export default function ExtensionPage() {
           <p className={settingsUi.footer}>YouTube Music: {auth.auth.problem}.</p>
         )}
         <p className={settingsUi.footer}>
-          Sign-ins stay inside the extension: this page only ever sees results, never your cookies or tokens.
+          {isDesktop
+            ? 'Sign-ins stay inside the desktop app’s main process: the UI only sees results, never your cookies or tokens.'
+            : 'Sign-ins stay inside the extension: this page only ever sees results, never your cookies or tokens.'}
         </p>
         <p className={settingsUi.footer}>
           Spotify Canvas, Discord presence and Listen Together are in{' '}

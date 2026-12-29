@@ -1,7 +1,7 @@
 import { Plus, Shuffle } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router';
-import { useAddons } from '@/addons/store';
+import { config } from '@/config';
 import { Dialog, DialogButton, dialogField } from '@/components/Dialog';
 import { PageHeader } from '@/components/PageHeader';
 import { PlayIcon } from '@/components/icons/Transport';
@@ -10,12 +10,12 @@ import { detailButton } from '@/components/music/DetailHeader';
 import { CircleLockup, SquareLockup, VideoLockup } from '@/components/music/Lockups';
 import { playList, shuffleList } from '@/components/music/play';
 import { SoundCloudAccountBanner } from '@/components/music/SoundCloudAccountBanner';
+import { SoundCloudStreamView } from '@/components/music/SoundCloudStreamView';
 import { EmptyState, LoadError, LoadMoreError, LoadMoreFooter, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
 import { isLibrarySection, LIBRARY_SECTIONS, type LibrarySection } from '@/data/music/library';
 import { useLibrary, useSignedIn, useYouTubeReady } from '@/data/music/queries';
 import {
-  filterVisibleSoundCloudTracks,
   soundCloudPlaylistToMusicItem,
   soundCloudTrackToTrack,
   soundCloudUserToMusicItem,
@@ -24,7 +24,6 @@ import {
   useCreateSoundCloudPlaylist,
   useInfiniteSoundCloudLikedTracks,
   useInfiniteSoundCloudReposts,
-  useInfiniteSoundCloudStreamFeed,
   useInfiniteSoundCloudUserFollowings,
   useSoundCloudHistory,
   useSoundCloudPlaylists,
@@ -79,7 +78,12 @@ function CreateSoundCloudPlaylistDialog({ onClose }: { onClose: () => void }) {
       actions={
         <>
           <DialogButton onClick={onClose}>Cancel</DialogButton>
-          <DialogButton tone="primary" type="submit" disabled={!title.trim() || create.isPending}>
+          <DialogButton
+            tone="primary"
+            type="submit"
+            className="!bg-[#ff5500] hover:!bg-[#ff661a]"
+            disabled={!title.trim() || create.isPending}
+          >
             {create.isPending ? 'Creating…' : 'Create'}
           </DialogButton>
         </>
@@ -87,7 +91,7 @@ function CreateSoundCloudPlaylistDialog({ onClose }: { onClose: () => void }) {
     >
       <div className="flex flex-col gap-3">
         <input
-          className={dialogField}
+          className={`${dialogField} focus-visible:ring-[#ff5500]/60`}
           type="text"
           placeholder="Playlist title"
           value={title}
@@ -127,7 +131,6 @@ function CreateSoundCloudPlaylistDialog({ onClose }: { onClose: () => void }) {
 
 function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
   const extension = useExtension();
-  const hidePreviews = useAddons((s) => s.hideSoundCloudPreviews);
   const scAuth = useSoundCloudAuth();
   const scSignedIn = useSoundCloudSignedIn();
   const scUserId = scAuth.state === 'ready' ? scAuth.auth.user?.id ?? null : null;
@@ -137,7 +140,6 @@ function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
   const following = useInfiniteSoundCloudUserFollowings(scUserId, 30, scSignedIn && section === 'artists');
   const reposts = useInfiniteSoundCloudReposts(35, scSignedIn && section === 'albums');
   const liked = useInfiniteSoundCloudLikedTracks(50, scSignedIn && section === 'songs');
-  const stream = useInfiniteSoundCloudStreamFeed(35, scSignedIn && section === 'made-for-you');
   const playlists = useSoundCloudPlaylists(section === 'playlists');
 
   const title = SC_SECTION_TITLES[section];
@@ -179,15 +181,49 @@ function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
   }
 
   if (section === 'recent') {
-    if (history.isError && !history.data) return <LoadError error={history.error} onRetry={() => void history.refetch()} />;
-    if (!history.data) return <PlainSkeleton />;
+    if (history.isError && !history.data) {
+      return (
+        <>
+          <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+          <LoadError error={history.error} onRetry={() => void history.refetch()} />
+        </>
+      );
+    }
+    if (!history.data) {
+      return (
+        <>
+          <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+          <PlainSkeleton />
+        </>
+      );
+    }
     const tracks = history.data.map((t, i) => soundCloudTrackToTrack(t, i + 1));
+    const source = { title, type: 'library' as const, id: 'sc:recent' };
+    const context = { source };
     return (
       <>
-        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+        <PageHeader
+          title={title}
+          right={
+            <div className="flex items-center gap-2">
+              {tracks.length > 0 && (
+                <>
+                  <button className={detailButton.circle} aria-label="Shuffle" onClick={() => shuffleList(tracks, context)}>
+                    <Shuffle size={17} strokeWidth={2} />
+                  </button>
+                  <button className={detailButton.pill} onClick={() => playList(tracks, 0, context)}>
+                    <PlayIcon size={17} />
+                    <span>Play</span>
+                  </button>
+                </>
+              )}
+              <CatalogSwitcher className="sm:hidden" />
+            </div>
+          }
+        />
         {tracks.length > 0 ? (
           <div className={seeAllTracks}>
-            <TrackList tracks={tracks} variant="playlist" source={{ title, type: 'library', id: 'sc:recent' }} />
+            <TrackList tracks={tracks} variant="playlist" source={source} />
           </div>
         ) : (
           <EmptyState title="No listening history yet" detail="Tracks you play on SoundCloud appear here." />
@@ -197,8 +233,22 @@ function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
   }
 
   if (section === 'artists') {
-    if (following.isError && !following.data) return <LoadError error={following.error} onRetry={() => void following.refetch()} />;
-    if (!following.data) return <PlainSkeleton />;
+    if (following.isError && !following.data) {
+      return (
+        <>
+          <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+          <LoadError error={following.error} onRetry={() => void following.refetch()} />
+        </>
+      );
+    }
+    if (!following.data) {
+      return (
+        <>
+          <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+          <PlainSkeleton />
+        </>
+      );
+    }
     const seenUsers = new Set<string>();
     const items = following.data.pages
       .flatMap((p) => p.users)
@@ -210,9 +260,9 @@ function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
         {items.length > 0 ? (
           <>
             <ul className={seeAllGrid}>
-              {items.map((item) => (
+              {items.map((item, i) => (
                 <li key={item.id}>
-                  <CircleLockup item={item} />
+                  <CircleLockup item={item} eager={i < 15} />
                 </li>
               ))}
             </ul>
@@ -231,8 +281,22 @@ function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
   }
 
   if (section === 'albums') {
-    if (reposts.isError && !reposts.data) return <LoadError error={reposts.error} onRetry={() => void reposts.refetch()} />;
-    if (!reposts.data) return <PlainSkeleton />;
+    if (reposts.isError && !reposts.data) {
+      return (
+        <>
+          <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+          <LoadError error={reposts.error} onRetry={() => void reposts.refetch()} />
+        </>
+      );
+    }
+    if (!reposts.data) {
+      return (
+        <>
+          <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+          <PlainSkeleton />
+        </>
+      );
+    }
     const seenTracks = new Set<string>();
     const seenPlaylists = new Set<string>();
     const tracks = reposts.data.pages
@@ -243,25 +307,49 @@ function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
       .flatMap((p) => p.playlists)
       .filter((pl) => !seenPlaylists.has(pl.id) && seenPlaylists.add(pl.id))
       .map(soundCloudPlaylistToMusicItem);
+    const source = { title, type: 'library' as const, id: 'sc:reposts' };
+    const context = { source };
     return (
       <>
-        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+        <PageHeader
+          title={title}
+          right={
+            <div className="flex items-center gap-2">
+              {tracks.length > 0 && (
+                <>
+                  <button className={detailButton.circle} aria-label="Shuffle" onClick={() => shuffleList(tracks, context)}>
+                    <Shuffle size={17} strokeWidth={2} />
+                  </button>
+                  <button className={detailButton.pill} onClick={() => playList(tracks, 0, context)}>
+                    <PlayIcon size={17} />
+                    <span>Play</span>
+                  </button>
+                </>
+              )}
+              <CatalogSwitcher className="sm:hidden" />
+            </div>
+          }
+        />
         {!tracks.length && !grid.length && (
           <EmptyState title="No reposts yet" detail="Tracks and playlists you repost on SoundCloud appear here." />
         )}
         {grid.length > 0 && (
-          <ul className={seeAllGrid}>
-            {grid.map((item) => (
-              <li key={item.id}>
-                <SquareLockup item={item} />
-              </li>
-            ))}
-          </ul>
+          <section className="mt-6" aria-label="Playlists & Albums">
+            <h2 className="mx-(--body-gutter) mb-3 type-title-2-emphasized">Playlists &amp; Albums</h2>
+            <ul className={seeAllGrid}>
+              {grid.map((item) => (
+                <li key={item.id}>
+                  <SquareLockup item={item} />
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
         {tracks.length > 0 && (
-          <div className={seeAllTracks}>
-            <TrackList tracks={tracks} variant="playlist" source={{ title, type: 'library', id: 'sc:reposts' }} />
-          </div>
+          <section className={grid.length > 0 ? 'mt-8' : 'mt-5'} aria-label="Tracks">
+            {grid.length > 0 && <h2 className="mx-(--body-gutter) mb-2 type-title-2-emphasized">Tracks</h2>}
+            <TrackList tracks={tracks} variant="playlist" source={source} />
+          </section>
         )}
         {(grid.length > 0 || tracks.length > 0) && (
           <LoadMoreFooter
@@ -276,8 +364,22 @@ function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
   }
 
   if (section === 'songs') {
-    if (liked.isError && !liked.data) return <LoadError error={liked.error} onRetry={() => void liked.refetch()} />;
-    if (!liked.data) return <PlainSkeleton />;
+    if (liked.isError && !liked.data) {
+      return (
+        <>
+          <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+          <LoadError error={liked.error} onRetry={() => void liked.refetch()} />
+        </>
+      );
+    }
+    if (!liked.data) {
+      return (
+        <>
+          <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+          <PlainSkeleton />
+        </>
+      );
+    }
     const seenTracks = new Set<string>();
     const tracks = liked.data.pages
       .flatMap((p) => p.tracks ?? [])
@@ -324,59 +426,26 @@ function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
   }
 
   if (section === 'made-for-you') {
-    if (stream.isError && !stream.data) return <LoadError error={stream.error} onRetry={() => void stream.refetch()} />;
-    if (!stream.data) return <PlainSkeleton />;
-    const seenTracks = new Set<string>();
-    const seenPlaylists = new Set<string>();
-    const tracks = filterVisibleSoundCloudTracks(
-      stream.data.pages
-        .flatMap((p) => p.tracks)
-        .filter((t) => !seenTracks.has(t.id) && seenTracks.add(t.id)),
-      hidePreviews,
-    ).map((t, i) => soundCloudTrackToTrack(t, i + 1));
-    const grid = stream.data.pages
-      .flatMap((p) => p.playlists)
-      .filter((pl) => !seenPlaylists.has(pl.id) && seenPlaylists.add(pl.id))
-      .map(soundCloudPlaylistToMusicItem);
-    return (
-      <>
-        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
-        {!tracks.length && !grid.length && (
-          <EmptyState title="Your Stream is empty" detail="Follow SoundCloud artists to see their latest uploads and reposts here." />
-        )}
-        {grid.length > 0 && (
-          <section className="mt-6" aria-label="Playlists & Sets">
-            <h2 className="mx-(--body-gutter) mb-3 type-title-2-emphasized">Playlists &amp; Sets</h2>
-            <ul className="mx-(--body-gutter) grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-x-5 gap-y-6 min-[1260px]:grid-cols-5 min-[1580px]:grid-cols-6">
-              {grid.map((item) => (
-                <li key={item.id}>
-                  <SquareLockup item={item} />
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-        {tracks.length > 0 && (
-          <section className={grid.length > 0 ? 'mt-8' : 'mt-5'} aria-label="Tracks">
-            {grid.length > 0 && <h2 className="mx-(--body-gutter) mb-2 type-title-2-emphasized">Tracks</h2>}
-            <TrackList tracks={tracks} variant="playlist" source={{ title, type: 'library', id: 'sc:stream' }} />
-          </section>
-        )}
-        {(grid.length > 0 || tracks.length > 0) && (
-          <LoadMoreFooter
-            hasNextPage={stream.hasNextPage}
-            isFetchingNextPage={stream.isFetchingNextPage}
-            isError={stream.isFetchNextPageError}
-            onLoadMore={() => void stream.fetchNextPage()}
-          />
-        )}
-      </>
-    );
+    return <SoundCloudStreamView title={title} />;
   }
 
   // 'playlists'
-  if (playlists.isError && !playlists.data) return <LoadError error={playlists.error} onRetry={() => void playlists.refetch()} />;
-  if (!playlists.data) return <PlainSkeleton />;
+  if (playlists.isError && !playlists.data) {
+    return (
+      <>
+        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+        <LoadError error={playlists.error} onRetry={() => void playlists.refetch()} />
+      </>
+    );
+  }
+  if (!playlists.data) {
+    return (
+      <>
+        <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+        <PlainSkeleton />
+      </>
+    );
+  }
   const items = playlists.data.map(soundCloudPlaylistToMusicItem);
   return (
     <>
@@ -446,7 +515,11 @@ function YouTubeLibraryPage({ section }: { section: LibrarySection }) {
         <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
         <EmptyState
           title="Sign in to see your library"
-          detail="BitChord uses the YouTube Music account this browser is signed in to. Sign in on music.youtube.com, then come back."
+          detail={
+            config.desktop
+              ? 'Sign in to YouTube Music from the sidebar to see your library.'
+              : 'BitChord uses the YouTube Music account this browser is signed in to. Sign in on music.youtube.com, then come back.'
+          }
         />
       </>
     );

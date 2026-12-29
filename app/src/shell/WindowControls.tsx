@@ -51,14 +51,15 @@ export function WindowControls() {
 
   const controls = desktop.windowControls;
 
+  const showBackdrop = !fullScreen && (scrolled || Boolean(pageTint));
   const btn =
     'inline-grid size-11 place-items-center text-secondary transition-colors duration-150 hover:text-primary hover:bg-quinary';
 
   return (
     <div
-      className={`fixed top-0 right-0 z-(--z-web-chrome) flex transition-[background-color,backdrop-filter] duration-150 ${
-        scrolled && !fullScreen
-          ? 'rounded-bl-[12px] bg-[color-mix(in_srgb,var(--page-tint,var(--pageBG))_84%,transparent)] [backdrop-filter:blur(16px)_saturate(1.4)]'
+      className={`fixed top-0 right-0 z-(--z-web-chrome) flex transition-[background-color,backdrop-filter,box-shadow] duration-150 ${
+        showBackdrop
+          ? 'rounded-bl-[12px] bg-[color-mix(in_srgb,var(--page-tint,var(--pageBG))_78%,rgba(18,18,22,0.42))] shadow-[0_2px_12px_rgba(0,0,0,0.22),inset_0_0_0_0.5px_rgba(255,255,255,0.14)] [backdrop-filter:blur(18px)_saturate(1.5)]'
           : ''
       }`}
       data-tint={pageTint ? (pageTint.dark ? 'dark' : 'light') : undefined}

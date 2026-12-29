@@ -109,8 +109,8 @@ function TopResult({ item }: { item: MusicItem }) {
         )}
       </div>
       <div className={playable ? `${topText} pr-9` : topText}>
-        <span className="line-clamp-2 type-title-3">{item.title}</span>
-        <span className="truncate type-callout text-secondary">
+        <span dir="auto" className="line-clamp-2 type-title-3 [unicode-bidi:isolate]">{item.title}</span>
+        <span dir="auto" className="truncate type-callout text-secondary [unicode-bidi:isolate]">
           {[
             item.kind === 'soundcloud-playlist' && (item.subtitle === 'Album' || item.subtitle?.startsWith('Album ·'))
               ? 'SoundCloud Album'

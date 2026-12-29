@@ -61,10 +61,10 @@ function ConnectLinkRow() {
 }
 
 const DESKTOP_DETAIL = desktop?.platform === 'darwin' ? 'Menu bar' : 'System tray';
-const DEVELOPER_HREF = 'https://github.com/kushagrasinghx';
-const DESKTOP_DEVELOPER_HREF = 'https://github.com/TeamBitChord/BitChord-PC/graphs/contributors';
+const DEVELOPER_HREF = 'https://github.com/mahan-mgn';
+const DESKTOP_DEVELOPER_HREF = 'https://github.com/mahan-mgn/BitChord-PC/graphs/contributors';
 const COLOPHON_LINKS = [
-  { label: 'GitHub', href: 'https://github.com/TeamBitChord/BitChord-PC' },
+  { label: 'GitHub', href: 'https://github.com/mahan-mgn/BitChord-PC' },
   { label: 'Developer', href: desktop || config.desktop ? DESKTOP_DEVELOPER_HREF : DEVELOPER_HREF },
   { label: 'Discord', href: 'https://discord.gg/pDdKfrdHY6' },
   { label: 'Website', href: 'https://bitchord.kushagrasingh.in/' },

@@ -366,7 +366,7 @@ function ArtistName({
         className="type-header-emphasized text-[clamp(34px,5vw,64px)] leading-[1.05] text-primary [[data-tint=dark]_&]:[text-shadow:0_2px_20px_#00000059] [[data-theme=dark]_&]:[text-shadow:0_2px_20px_#00000059] [[data-tint=light]_&]:[text-shadow:none] data-logo:w-full data-logo:[text-shadow:none]"
         data-logo={imageShown || undefined}
       >
-        {!imageShown && name}
+        {imageShown ? <span className="sr-only">{name}</span> : name}
         {imageSrc && (
           <img
             key={imageSrc}
