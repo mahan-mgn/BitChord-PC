@@ -282,4 +282,58 @@ describe('desktop downloads storage', () => {
     expect(cover?.mime).toBe('image/jpeg');
     expect(Buffer.from(cover!.bytes)).toEqual(coverBytes);
   });
+
+  it('allows legitimate filenames starting with dots while still blocking parent traversal', async () => {
+    const saved = await saveDownload('...Baby One More Time', 'mp3', new Uint8Array([0xff, 0xfb, 0x90, 0x00]));
+    expect(saved).toBe(join(musicRoot, 'BitChord', 'songs', '...Baby One More Time.mp3'));
+    expect(downloadExists(saved)).toBe(true);
+
+    const localRes = await handleLocalAudioRequest(
+      new Request(`bitchord-local://track/${encodeURIComponent('...Baby One More Time.mp3')}`),
+    );
+    expect(localRes.status).toBe(200);
+
+    expect(revealDownload(saved)).toBe(true);
+    expect(await deleteDownload(saved)).toBe(true);
+    expect(downloadExists(saved)).toBe(false);
+
+    // Traversal must still be blocked.
+    const travRes = await handleLocalAudioRequest(new Request('bitchord-local://track/..%2F..%2Fconfig%2Fsettings.json'));
+    expect(travRes.status).toBe(404);
+    expect(downloadExists(join(musicRoot, 'BitChord', 'songs', '..', 'config', 'settings.json'))).toBe(false);
+  });
+
+  it('extracts duration from MP3 ID3v2 TLEN frame and falls back to CBR frame bitrate', async () => {
+    const id3TextFrame = (id: string, value: string) => {
+      const payload = Buffer.concat([Buffer.from([0x03]), Buffer.from(value, 'utf8')]);
+      const hdr = Buffer.alloc(10);
+      hdr.write(id, 0, 'ascii');
+      hdr.writeUInt32BE(payload.byteLength, 4);
+      return Buffer.concat([hdr, payload]);
+    };
+    const body = Buffer.concat([id3TextFrame('TIT2', 'TLEN Track'), id3TextFrame('TLEN', '215400')]);
+    const tagHdr = Buffer.alloc(10);
+    tagHdr.write('ID3', 0, 'ascii');
+    tagHdr[3] = 3;
+    tagHdr[6] = (body.byteLength >>> 21) & 0x7f;
+    tagHdr[7] = (body.byteLength >>> 14) & 0x7f;
+    tagHdr[8] = (body.byteLength >>> 7) & 0x7f;
+    tagHdr[9] = body.byteLength & 0x7f;
+    const tlenMp3 = Buffer.concat([tagHdr, body, Buffer.from([0xff, 0xfb, 0x90, 0x00])]);
+    await saveDownload('TLEN Test', 'mp3', new Uint8Array(tlenMp3));
+
+    // MPEG1 Layer III, 128 kbps (bitrate index 9 -> 0x90), 44.1 kHz, 160000 audio bytes = 10s
+    const cbrMp3 = Buffer.alloc(160000, 0);
+    cbrMp3[0] = 0xff;
+    cbrMp3[1] = 0xfb;
+    cbrMp3[2] = 0x90;
+    cbrMp3[3] = 0x00;
+    await saveDownload('CBR Test', 'mp3', new Uint8Array(cbrMp3));
+
+    const listed = await listDownloads();
+    const tlenItem = listed.find((f) => f.fileName === 'TLEN Test.mp3')!;
+    const cbrItem = listed.find((f) => f.fileName === 'CBR Test.mp3')!;
+    expect(tlenItem.durationSec).toBe(215);
+    expect(cbrItem.durationSec).toBe(10);
+  });
 });

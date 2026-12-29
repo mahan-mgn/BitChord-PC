@@ -26,6 +26,39 @@ export const LYRIC_EXTENSION_ORIGINS = [
 
 const DIRECT_TIMEOUT_MS = 6000;
 const EXTENSION_TIMEOUT_MS = 15_000;
+const ORIGIN_COOLDOWN_MS = 10 * 60 * 1000;
+
+/**
+ * Temporarily pauses lyric hosts that return auth/origin failures (401, 403, 530, 5xx)
+ * so every track change doesn't spam console errors against dead or gated endpoints.
+ */
+const originCooldownUntil = new Map<string, number>();
+
+function originOf(url: string): string | null {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
+function isCoolingDown(url: string): boolean {
+  const origin = originOf(url);
+  if (!origin) return false;
+  const until = originCooldownUntil.get(origin);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    originCooldownUntil.delete(origin);
+    return false;
+  }
+  return true;
+}
+
+function noteStatus(url: string, status: number): void {
+  if (status !== 401 && status !== 403 && status !== 530 && status < 500) return;
+  const origin = originOf(url);
+  if (origin) originCooldownUntil.set(origin, Date.now() + ORIGIN_COOLDOWN_MS);
+}
 
 /** Lyric hosts the extension was refused for: the panel offers to allow them. */
 export const ungrantedOrigins = new Set<string>();
@@ -78,7 +111,10 @@ async function viaExtension(url: string, headers: Record<string, string> | undef
       { url, ...(headers && { headers }) },
       { timeoutMs: EXTENSION_TIMEOUT_MS },
     );
-    if (response.status < 200 || response.status >= 300) return null;
+    if (response.status < 200 || response.status >= 300) {
+      noteStatus(url, response.status);
+      return null;
+    }
     return response.bodyEncoding === 'base64' ? new TextDecoder().decode(Uint8Array.from(atob(response.body), (c) => c.charCodeAt(0))) : response.body;
   } catch (error) {
     if (error instanceof BridgeCallError && error.code === 'permission') {
@@ -93,6 +129,7 @@ async function viaExtension(url: string, headers: Record<string, string> | undef
 }
 
 export async function lyricsGet(url: string, { route = 'direct', headers, patient }: GetOptions = {}): Promise<string | null> {
+  if (isCoolingDown(url)) return null;
   if (route === 'extension') return viaExtension(url, headers);
   try {
     const response = await fetch(url, {
@@ -100,7 +137,11 @@ export async function lyricsGet(url: string, { route = 'direct', headers, patien
       signal: AbortSignal.timeout(patient ? EXTENSION_TIMEOUT_MS : DIRECT_TIMEOUT_MS),
       referrerPolicy: 'no-referrer',
     });
-    return response.ok ? await response.text() : null;
+    if (!response.ok) {
+      noteStatus(url, response.status);
+      return null;
+    }
+    return await response.text();
   } catch (error) {
     // A CORS refusal looks like a network error from here; the extension isn't bound by it.
     if (error instanceof TypeError) return viaExtension(url, headers);

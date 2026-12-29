@@ -74,16 +74,19 @@ async function measure(url: string): Promise<ArtworkColor> {
   return { background: `rgb(${scale(r)}, ${scale(g)}, ${scale(b)})`, dark, accent };
 }
 
+const NON_CORS_ARTWORK_RE = /sndcdn\.com\/images\/default_avatar/i;
+
 export function useArtworkColor(url: string | null | undefined): ArtworkColor | null {
-  const [color, setColor] = useState<ArtworkColor | null>(() => (url ? cache.get(url) ?? null : null));
+  const safeUrl = url && !NON_CORS_ARTWORK_RE.test(url) ? url : null;
+  const [color, setColor] = useState<ArtworkColor | null>(() => (safeUrl ? cache.get(safeUrl) ?? null : null));
   useEffect(() => {
-    if (!url) return setColor(null);
-    const known = cache.get(url);
+    if (!safeUrl) return setColor(null);
+    const known = cache.get(safeUrl);
     if (known) return setColor(known);
     let live = true;
-    measure(url)
+    measure(safeUrl)
       .then((measured) => {
-        cache.set(url, measured);
+        cache.set(safeUrl, measured);
         if (live) setColor(measured);
       })
       .catch(() => {
@@ -92,6 +95,6 @@ export function useArtworkColor(url: string | null | undefined): ArtworkColor | 
     return () => {
       live = false;
     };
-  }, [url]);
+  }, [safeUrl]);
   return color;
 }

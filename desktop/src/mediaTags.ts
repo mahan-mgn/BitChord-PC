@@ -308,43 +308,86 @@ async function readMp3(
 ): Promise<{ tags: MediaFileTags; cover: EmbeddedCover | null }> {
   const tags: MediaFileTags = { ...EMPTY_TAGS };
   let cover: EmbeddedCover | null = null;
+  let audioStart = 0;
   const header = await readRange(handle, 0, 10);
-  if (header.byteLength < 10 || header.subarray(0, 3).toString('ascii') !== 'ID3') {
+  if (header.byteLength >= 10 && header.subarray(0, 3).toString('ascii') === 'ID3') {
+    const version = header[3]!;
+    const flags = header[5]!;
+    const tagSize = readSyncsafeU32(header, 6);
+    if (version < 3 || tagSize <= 0 || tagSize > MAX_METADATA_CHUNK || 10 + tagSize > fileSize) {
+      return { tags, cover };
+    }
+    audioStart = 10 + tagSize + (flags & 0x10 ? 10 : 0);
+
+    const body = await readRange(handle, 10, tagSize);
+    let pos = 0;
+    if (flags & 0x40 && body.byteLength >= 4) {
+      const extSize = version === 4 ? readSyncsafeU32(body, 0) : body.readUInt32BE(0);
+      pos += version === 4 ? extSize : 4 + extSize;
+    }
+
+    while (pos + 10 <= body.byteLength) {
+      const frameId = body.toString('ascii', pos, pos + 4);
+      if (frameId === '\0\0\0\0' || !/^[A-Z0-9]{4}$/.test(frameId)) break;
+      const frameSize = version === 4 ? readSyncsafeU32(body, pos + 4) : body.readUInt32BE(pos + 4);
+      pos += 10;
+      if (frameSize <= 0 || pos + frameSize > body.byteLength) break;
+      const frameData = body.subarray(pos, pos + frameSize);
+      pos += frameSize;
+
+      if (frameId === 'TIT2' || frameId === 'TPE1' || frameId === 'TALB' || frameId === 'TLEN') {
+        const value = decodeId3Text(frameData[0]!, frameData.subarray(1));
+        if (!value) continue;
+        if (frameId === 'TIT2' && !tags.title) tags.title = value;
+        else if (frameId === 'TPE1' && !tags.artist) tags.artist = value;
+        else if (frameId === 'TALB' && !tags.album) tags.album = value;
+        else if (frameId === 'TLEN' && tags.durationSec === 0) {
+          const ms = Number.parseInt(value, 10);
+          if (Number.isFinite(ms) && ms > 0) tags.durationSec = Math.round(ms / 1000);
+        }
+      } else if (frameId === 'APIC') {
+        tags.hasCover = true;
+        if (wantCover && !cover) {
+          cover = parseId3Apic(frameData);
+        }
+      }
+    }
+  } else if (header.byteLength < 4 || header[0] !== 0xff || (header[1]! & 0xe0) !== 0xe0) {
     return { tags, cover };
   }
-  const version = header[3]!;
-  const flags = header[5]!;
-  const tagSize = readSyncsafeU32(header, 6);
-  if (version < 3 || tagSize <= 0 || tagSize > MAX_METADATA_CHUNK || 10 + tagSize > fileSize) {
-    return { tags, cover };
-  }
 
-  const body = await readRange(handle, 10, tagSize);
-  let pos = 0;
-  if (flags & 0x40 && body.byteLength >= 4) {
-    const extSize = version === 4 ? readSyncsafeU32(body, 0) : body.readUInt32BE(0);
-    pos += version === 4 ? extSize : 4 + extSize;
-  }
-
-  while (pos + 10 <= body.byteLength) {
-    const frameId = body.toString('ascii', pos, pos + 4);
-    if (frameId === '\0\0\0\0' || !/^[A-Z0-9]{4}$/.test(frameId)) break;
-    const frameSize = version === 4 ? readSyncsafeU32(body, pos + 4) : body.readUInt32BE(pos + 4);
-    pos += 10;
-    if (frameSize <= 0 || pos + frameSize > body.byteLength) break;
-    const frameData = body.subarray(pos, pos + frameSize);
-    pos += frameSize;
-
-    if (frameId === 'TIT2' || frameId === 'TPE1' || frameId === 'TALB') {
-      const value = decodeId3Text(frameData[0]!, frameData.subarray(1));
-      if (!value) continue;
-      if (frameId === 'TIT2' && !tags.title) tags.title = value;
-      else if (frameId === 'TPE1' && !tags.artist) tags.artist = value;
-      else if (frameId === 'TALB' && !tags.album) tags.album = value;
-    } else if (frameId === 'APIC') {
-      tags.hasCover = true;
-      if (wantCover && !cover) {
-        cover = parseId3Apic(frameData);
+  // Fallback: estimate duration from the first MPEG1 Layer III frame header (Xing VBR or CBR bitrate).
+  if (tags.durationSec === 0) {
+    const audioBytes = Math.max(0, fileSize - audioStart);
+    const probe = await readRange(handle, audioStart, Math.min(256, audioBytes));
+    const mp3Bitrates = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+    const mp3Rates = [44100, 48000, 32000, 0];
+    for (let i = 0; i + 4 <= probe.byteLength; i++) {
+      if (probe[i] === 0xff && (probe[i + 1]! & 0xe0) === 0xe0) {
+        const versionBits = (probe[i + 1]! >>> 3) & 0x03;
+        const layerBits = (probe[i + 1]! >>> 1) & 0x03;
+        const brIdx = (probe[i + 2]! >>> 4) & 0x0f;
+        const srIdx = (probe[i + 2]! >>> 2) & 0x03;
+        const channelMode = (probe[i + 3]! >>> 6) & 0x03;
+        const sampleRate = versionBits === 3 ? mp3Rates[srIdx]! : 0;
+        const xingOffset = i + 4 + (channelMode === 3 ? 17 : 32);
+        if (sampleRate > 0 && xingOffset + 12 <= probe.byteLength) {
+          const marker = probe.subarray(xingOffset, xingOffset + 4).toString('ascii');
+          if (marker === 'Xing' || marker === 'Info') {
+            const xingFlags = probe.readUInt32BE(xingOffset + 4);
+            if (xingFlags & 0x01) {
+              const frames = probe.readUInt32BE(xingOffset + 8);
+              if (frames > 0) tags.durationSec = Math.round((frames * 1152) / sampleRate);
+            }
+          }
+        }
+        if (tags.durationSec === 0 && versionBits === 3 && layerBits === 1) {
+          const kbps = mp3Bitrates[brIdx]!;
+          if (kbps > 0 && audioBytes > 0) {
+            tags.durationSec = Math.round((audioBytes * 8) / (kbps * 1000));
+          }
+        }
+        break;
       }
     }
   }
@@ -368,7 +411,7 @@ async function inspectFile(
     if (head.subarray(4, 8).toString('ascii') === 'ftyp') {
       return await readMp4(handle, stats.size, wantCover);
     }
-    if (head.subarray(0, 3).toString('ascii') === 'ID3') {
+    if (head.subarray(0, 3).toString('ascii') === 'ID3' || (head[0] === 0xff && (head[1]! & 0xe0) === 0xe0)) {
       return await readMp3(handle, stats.size, wantCover);
     }
     return { tags: { ...EMPTY_TAGS }, cover: null };

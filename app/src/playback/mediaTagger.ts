@@ -165,6 +165,10 @@ function buildVorbisComment(meta: MediaTagMetadata): Uint8Array | null {
   if (meta.trackNumber && meta.trackNumber > 0) fields.push(`TRACKNUMBER=${meta.trackNumber}`);
   if (meta.genre?.trim()) fields.push(`GENRE=${meta.genre.trim()}`);
   if (meta.year?.trim()) fields.push(`DATE=${meta.year.trim()}`);
+  if (meta.bpm && meta.bpm > 0) fields.push(`BPM=${Math.round(meta.bpm)}`);
+  if (meta.label?.trim()) fields.push(`PUBLISHER=${meta.label.trim()}`);
+  if (meta.comment?.trim()) fields.push(`COMMENT=${meta.comment.trim()}`);
+  if (meta.sourceUrl?.trim()) fields.push(`SOURCE_URL=${meta.sourceUrl.trim()}`);
   if (meta.lyrics?.trim()) fields.push(`LYRICS=${meta.lyrics.trim()}`);
   if (!fields.length) return null;
 
@@ -361,6 +365,20 @@ function trackNumberItem(trackNumber: number): Uint8Array {
   return mp4Box('trkn', dataAtom(0, payload));
 }
 
+function bpmItem(bpm: number): Uint8Array {
+  const v = Math.max(0, Math.min(0xffff, Math.round(bpm)));
+  return mp4Box('tmpo', dataAtom(21, new Uint8Array([(v >>> 8) & 0xff, v & 0xff])));
+}
+
+function freeformItem(name: string, value: string): Uint8Array {
+  const meanBody = new Uint8Array(4 + 16);
+  meanBody.set(asciiBytes('com.apple.iTunes'), 4);
+  const nameBytes = utf8Encoder.encode(name);
+  const nameBody = new Uint8Array(4 + nameBytes.byteLength);
+  nameBody.set(nameBytes, 4);
+  return mp4Box('----', concatBytes([mp4Box('mean', meanBody), mp4Box('name', nameBody), dataAtom(1, utf8Encoder.encode(value))]));
+}
+
 function coverItem(cover: Uint8Array, isPng: boolean): Uint8Array {
   return mp4Box('covr', dataAtom(isPng ? 14 : 13, cover));
 }
@@ -424,6 +442,10 @@ export function tagMp4(bytes: Uint8Array, meta: MediaTagMetadata): Uint8Array {
   if (meta.trackNumber && meta.trackNumber > 0) items.push(trackNumberItem(meta.trackNumber));
   if (meta.genre?.trim()) items.push(textItem('©gen', meta.genre.trim()));
   if (meta.year?.trim()) items.push(textItem('©day', meta.year.trim()));
+  if (meta.bpm && meta.bpm > 0) items.push(bpmItem(meta.bpm));
+  if (meta.label?.trim()) items.push(freeformItem('PUBLISHER', meta.label.trim()));
+  if (meta.comment?.trim()) items.push(textItem('©cmt', meta.comment.trim()));
+  if (meta.sourceUrl?.trim()) items.push(freeformItem('SOURCE_URL', meta.sourceUrl.trim()));
   if (meta.lyrics?.trim()) items.push(textItem('©lyr', meta.lyrics.trim()));
   if (meta.cover && meta.cover.byteLength > 0) {
     items.push(coverItem(meta.cover, Boolean(meta.coverIsPng)));
@@ -615,6 +637,192 @@ export function tagMp3(bytes: Uint8Array, meta: MediaTagMetadata): Uint8Array {
   return out;
 }
 
+// ---- Ogg Opus (RFC 7845 `OpusTags`) -------------------------------------------------
+
+const OGG_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let r = i << 24;
+    for (let j = 0; j < 8; j++) r = (r & 0x80000000) !== 0 ? ((r << 1) ^ 0x04c11db7) >>> 0 : (r << 1) >>> 0;
+    table[i] = r >>> 0;
+  }
+  return table;
+})();
+
+function oggCrc32(page: Uint8Array): number {
+  let crc = 0;
+  for (let i = 0; i < page.byteLength; i++) {
+    crc = ((crc << 8) ^ OGG_CRC_TABLE[((crc >>> 24) ^ page[i]!) & 0xff]!) >>> 0;
+  }
+  return crc >>> 0;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let out = '';
+  for (let i = 0; i < bytes.byteLength; i += 3) {
+    const b0 = bytes[i]!;
+    const b1 = i + 1 < bytes.byteLength ? bytes[i + 1]! : 0;
+    const b2 = i + 2 < bytes.byteLength ? bytes[i + 2]! : 0;
+    const n = (b0 << 16) | (b1 << 8) | b2;
+    out += chars[(n >>> 18) & 63];
+    out += chars[(n >>> 12) & 63];
+    out += i + 1 < bytes.byteLength ? chars[(n >>> 6) & 63] : '=';
+    out += i + 2 < bytes.byteLength ? chars[n & 63] : '=';
+  }
+  return out;
+}
+
+function readOggPageSize(bytes: Uint8Array, offset: number): { headerSize: number; bodySize: number; end: number } | null {
+  if (offset + 27 > bytes.byteLength) return null;
+  if (bytes[offset] !== 0x4f || bytes[offset + 1] !== 0x67 || bytes[offset + 2] !== 0x67 || bytes[offset + 3] !== 0x53) {
+    return null;
+  }
+  const segCount = bytes[offset + 26]!;
+  const headerSize = 27 + segCount;
+  if (offset + headerSize > bytes.byteLength) return null;
+  let bodySize = 0;
+  for (let i = 0; i < segCount; i++) bodySize += bytes[offset + 27 + i]!;
+  const end = offset + headerSize + bodySize;
+  if (end > bytes.byteLength) return null;
+  return { headerSize, bodySize, end };
+}
+
+function buildOggPacketPages(packet: Uint8Array, serial: number, startSeq: number): { pages: Uint8Array[]; nextSeq: number } {
+  const MAX_SEGS = 255;
+  const lacing: number[] = [];
+  let remaining = packet.byteLength;
+  while (remaining >= 255) {
+    lacing.push(255);
+    remaining -= 255;
+  }
+  lacing.push(remaining);
+
+  const pages: Uint8Array[] = [];
+  let segPos = 0;
+  let dataPos = 0;
+  let seq = startSeq;
+  let continued = false;
+  while (segPos < lacing.length) {
+    const segChunk = lacing.slice(segPos, segPos + MAX_SEGS);
+    const bodyLen = segChunk.reduce((sum, s) => sum + s, 0);
+    const page = new Uint8Array(27 + segChunk.length + bodyLen);
+    page.set(asciiBytes('OggS'), 0);
+    page[4] = 0; // version
+    page[5] = continued ? 0x01 : 0x00;
+    // granule position = 0 (bytes 6..13)
+    writeU32Le(page, 14, serial);
+    writeU32Le(page, 18, seq++);
+    // CRC (bytes 22..25) left 0 while computing
+    page[26] = segChunk.length;
+    for (let i = 0; i < segChunk.length; i++) page[27 + i] = segChunk[i]!;
+    page.set(packet.subarray(dataPos, dataPos + bodyLen), 27 + segChunk.length);
+    writeU32Le(page, 22, oggCrc32(page));
+    pages.push(page);
+    segPos += segChunk.length;
+    dataPos += bodyLen;
+    continued = segChunk[segChunk.length - 1] === 255;
+  }
+  return { pages, nextSeq: seq };
+}
+
+function buildOpusTagsPacket(meta: MediaTagMetadata): Uint8Array | null {
+  const fields: string[] = [];
+  if (meta.title.trim()) fields.push(`TITLE=${meta.title.trim()}`);
+  if (meta.artist.trim()) fields.push(`ARTIST=${meta.artist.trim()}`);
+  if (meta.album?.trim()) fields.push(`ALBUM=${meta.album.trim()}`);
+  if (meta.albumArtist?.trim()) fields.push(`ALBUMARTIST=${meta.albumArtist.trim()}`);
+  if (meta.trackNumber && meta.trackNumber > 0) fields.push(`TRACKNUMBER=${meta.trackNumber}`);
+  if (meta.genre?.trim()) fields.push(`GENRE=${meta.genre.trim()}`);
+  if (meta.year?.trim()) fields.push(`DATE=${meta.year.trim()}`);
+  if (meta.bpm && meta.bpm > 0) fields.push(`BPM=${Math.round(meta.bpm)}`);
+  if (meta.label?.trim()) fields.push(`PUBLISHER=${meta.label.trim()}`);
+  if (meta.comment?.trim()) fields.push(`COMMENT=${meta.comment.trim()}`);
+  if (meta.sourceUrl?.trim()) fields.push(`SOURCE_URL=${meta.sourceUrl.trim()}`);
+  if (meta.lyrics?.trim()) fields.push(`LYRICS=${meta.lyrics.trim()}`);
+  if (meta.cover && meta.cover.byteLength > 0) {
+    const pic = buildFlacPicture(meta.cover, Boolean(meta.coverIsPng));
+    if (pic.byteLength <= MAX_FLAC_BLOCK_BYTES) {
+      fields.push(`METADATA_BLOCK_PICTURE=${bytesToBase64(pic)}`);
+    }
+  }
+  if (!fields.length) return null;
+
+  const magic = asciiBytes('OpusTags');
+  const vendor = utf8Encoder.encode(FLAC_VENDOR);
+  const encodedFields = fields.map((f) => utf8Encoder.encode(f));
+  let total = magic.byteLength + 4 + vendor.byteLength + 4;
+  for (const f of encodedFields) total += 4 + f.byteLength;
+
+  const out = new Uint8Array(total);
+  out.set(magic, 0);
+  let pos = magic.byteLength;
+  writeU32Le(out, pos, vendor.byteLength);
+  pos += 4;
+  out.set(vendor, pos);
+  pos += vendor.byteLength;
+  writeU32Le(out, pos, encodedFields.length);
+  pos += 4;
+  for (const f of encodedFields) {
+    writeU32Le(out, pos, f.byteLength);
+    out.set(f, pos + 4);
+    pos += 4 + f.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Rewrites the `OpusTags` header packet inside an Ogg Opus container,
+ * recomputing page sequence numbers and Ogg CRC-32 checksums.
+ */
+export function tagOpus(bytes: Uint8Array, meta: MediaTagMetadata): Uint8Array {
+  const firstPage = readOggPageSize(bytes, 0);
+  if (!firstPage) return bytes;
+  const firstBody = bytes.subarray(firstPage.headerSize, firstPage.end);
+  if (firstBody.byteLength < 8 || String.fromCharCode(...firstBody.subarray(0, 8)) !== 'OpusHead') {
+    return bytes;
+  }
+  const secondPage = readOggPageSize(bytes, firstPage.end);
+  if (!secondPage) return bytes;
+  const secondBody = bytes.subarray(firstPage.end + secondPage.headerSize, secondPage.end);
+  if (secondBody.byteLength < 8 || String.fromCharCode(...secondBody.subarray(0, 8)) !== 'OpusTags') {
+    return bytes;
+  }
+
+  // Skip any continuation pages belonging to the original OpusTags packet.
+  let audioOffset = secondPage.end;
+  let lastSeg = bytes[firstPage.end + 26 + (bytes[firstPage.end + 26]! - 1)]!;
+  while (lastSeg === 255) {
+    const cont = readOggPageSize(bytes, audioOffset);
+    if (!cont || (bytes[audioOffset + 5]! & 0x01) === 0) break;
+    lastSeg = bytes[audioOffset + 26 + (bytes[audioOffset + 26]! - 1)]!;
+    audioOffset = cont.end;
+  }
+
+  const tagsPacket = buildOpusTagsPacket(meta);
+  if (!tagsPacket) return bytes;
+  const serial =
+    (bytes[14]! | (bytes[15]! << 8) | (bytes[16]! << 16) | (bytes[17]! << 24)) >>> 0;
+  const head = bytes.subarray(0, firstPage.end);
+  const { pages: tagPages, nextSeq } = buildOggPacketPages(tagsPacket, serial, 1);
+
+  // Copy remaining audio pages with updated sequence numbers and CRCs.
+  const rest = bytes.slice(audioOffset);
+  let pos = 0;
+  let seq = nextSeq;
+  while (pos < rest.byteLength) {
+    const page = readOggPageSize(rest, pos);
+    if (!page) return bytes;
+    const pageView = rest.subarray(pos, page.end);
+    writeU32Le(pageView, 18, seq++);
+    writeU32Le(pageView, 22, 0);
+    writeU32Le(pageView, 22, oggCrc32(pageView));
+    pos = page.end;
+  }
+
+  return concatBytes([head, ...tagPages, rest]);
+}
+
 /** Embeds title, artist, album, lyrics, and cover art into supported downloaded audio files. */
 export function tagAudioFile(bytes: Uint8Array, ext: string, meta: MediaTagMetadata): Uint8Array {
   try {
@@ -622,6 +830,7 @@ export function tagAudioFile(bytes: Uint8Array, ext: string, meta: MediaTagMetad
     if (normalized === 'flac') return tagFlac(bytes, meta);
     if (normalized === 'm4a' || normalized === 'mp4') return tagMp4(bytes, meta);
     if (normalized === 'mp3') return tagMp3(bytes, meta);
+    if (normalized === 'opus' || normalized === 'ogg') return tagOpus(bytes, meta);
     return bytes;
   } catch {
     return bytes;

@@ -82,11 +82,14 @@ export async function saveAnimatedArt(name: unknown, extension: unknown, bytes: 
 function isInside(parent: string, target: string, allowed: Set<string>): boolean {
   const rel = relative(parent, target);
   // On Windows a path on another drive comes back from relative() absolute ("D:\\x.flac"), with no "..": refuse it.
+  // Match `..` as a path segment (not any filename that merely starts with `..`, like `...Baby One More Time.mp3`).
   return Boolean(
     rel &&
       !isAbsolute(rel) &&
-      !rel.startsWith('..') &&
-      !rel.includes(`..${sep}`) &&
+      rel !== '..' &&
+      !rel.startsWith(`..${sep}`) &&
+      !rel.includes(`${sep}..${sep}`) &&
+      !rel.endsWith(`${sep}..`) &&
       allowed.has(extname(target).toLowerCase()) &&
       existsSync(target),
   );

@@ -300,4 +300,79 @@ describe('mediaTagger', () => {
     expect(frameIds).toEqual(['TIT2', 'TPE1', 'TBPM', 'TPUB', 'COMM', 'TXXX']);
     expect(tagged.subarray(10 + tagSize)).toEqual(mp3Frames);
   });
+
+  it('embeds SoundCloud metadata (BPM, label, comment, sourceUrl) into FLAC and MP4', () => {
+    const streamInfo = new Uint8Array(34).fill(0x11);
+    const rawFlac = concat(encoder.encode('fLaC'), new Uint8Array([0x80, 0x00, 0x00, 34]), streamInfo, new Uint8Array([0xff, 0xf8]));
+    const flacTagged = tagAudioFile(rawFlac, 'flac', {
+      title: 'Test',
+      artist: 'Artist',
+      bpm: 124,
+      label: 'My Label',
+      comment: 'Desc',
+      sourceUrl: 'https://soundcloud.com/a/b',
+    });
+    const { blocks } = parseFlacBlocks(flacTagged);
+    const vcText = decoder.decode(blocks[1]!.payload);
+    expect(vcText).toContain('BPM=124');
+    expect(vcText).toContain('PUBLISHER=My Label');
+    expect(vcText).toContain('COMMENT=Desc');
+    expect(vcText).toContain('SOURCE_URL=https://soundcloud.com/a/b');
+
+    const ftyp = makeBox('ftyp', encoder.encode('M4A \0\0\0\0'));
+    const moov = makeBox('moov', makeBox('trak', makeBox('mdia', makeBox('minf', makeBox('stbl', makeBox('stco', new Uint8Array(8)))))));
+    const rawM4a = concat(ftyp, moov, makeBox('mdat', new Uint8Array([1, 2, 3, 4])));
+    const m4aTagged = tagAudioFile(rawM4a, 'm4a', {
+      title: 'Test',
+      artist: 'Artist',
+      bpm: 124,
+      label: 'My Label',
+      comment: 'Desc',
+      sourceUrl: 'https://soundcloud.com/a/b',
+    });
+    const top = parseMp4Children(m4aTagged);
+    const taggedMoov = top[1]!;
+    const udta = parseMp4Children(m4aTagged, taggedMoov.content, taggedMoov.end).find((b) => b.type === 'udta')!;
+    const meta = parseMp4Children(m4aTagged, udta.content, udta.end).find((b) => b.type === 'meta')!;
+    const ilst = parseMp4Children(m4aTagged, meta.content + 4, meta.end).find((b) => b.type === 'ilst')!;
+    const types = parseMp4Children(m4aTagged, ilst.content, ilst.end).map((b) => b.type);
+    expect(types).toContain('tmpo');
+    expect(types).toContain('©cmt');
+    expect(types.filter((t) => t === '----').length).toBe(2);
+  });
+
+  it('rewrites Ogg Opus OpusTags packet with UTF-8 fields and METADATA_BLOCK_PICTURE while preserving audio pages', () => {
+    function oggPage(body: Uint8Array, headerType: number, serial: number, seq: number): Uint8Array {
+      const page = new Uint8Array(27 + 1 + body.byteLength);
+      page.set(encoder.encode('OggS'), 0);
+      page[5] = headerType;
+      const view = new DataView(page.buffer);
+      view.setUint32(14, serial, true);
+      view.setUint32(18, seq, true);
+      page[26] = 1;
+      page[27] = body.byteLength;
+      page.set(body, 28);
+      return page;
+    }
+    const opusHead = concat(encoder.encode('OpusHead'), new Uint8Array([1, 2, 0, 0, 0x80, 0xbb, 0, 0, 0, 0, 0]));
+    const oldTags = concat(encoder.encode('OpusTags'), new Uint8Array(8));
+    const audioPayload = new Uint8Array([0xde, 0xad, 0xbe, 0xef]);
+    const rawOpus = concat(oggPage(opusHead, 0x02, 42, 0), oggPage(oldTags, 0x00, 42, 1), oggPage(audioPayload, 0x04, 42, 2));
+
+    const tagged = tagAudioFile(rawOpus, 'opus', {
+      title: 'آهنگ تست',
+      artist: 'هنرمند',
+      bpm: 110,
+      cover: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+      coverIsPng: false,
+    });
+    const text = decoder.decode(tagged);
+    expect(text).toContain('OpusHead');
+    expect(text).toContain('OpusTags');
+    expect(text).toContain('TITLE=آهنگ تست');
+    expect(text).toContain('ARTIST=هنرمند');
+    expect(text).toContain('BPM=110');
+    expect(text).toContain('METADATA_BLOCK_PICTURE=');
+    expect(tagged.subarray(tagged.byteLength - 4)).toEqual(audioPayload);
+  });
 });
