@@ -42,6 +42,8 @@ interface TrackListProps {
   onPlayTrack?: (track: Track, index: number) => void;
   /** Optional subtle metadata line rendered under the track title (e.g. "Reposted by …" on Stream). */
   rowNote?: (track: Track) => ReactNode;
+  /** Optional link target when clicking a track's title text (e.g. Behind this track on Stream). */
+  titleHref?: (track: Track) => string | null;
 }
 
 /* Track lists (report §3 album rows, §14 playlist rows). */
@@ -117,6 +119,7 @@ interface RowProps {
   onToggleScLike?: (trackId: string, liked: boolean) => void;
   onToggleScRepost?: (trackId: string, reposted: boolean) => void;
   rowNote?: ReactNode;
+  titleHref?: string | null;
 }
 
 function Row({
@@ -134,6 +137,7 @@ function Row({
   onToggleScLike,
   onToggleScRepost,
   rowNote,
+  titleHref,
 }: RowProps) {
   const current = usePlayer((s) =>
     isTrackRowCurrent(s.nowPlaying, s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null, track, {
@@ -201,7 +205,18 @@ function Row({
           className={`flex min-w-0 flex-col ${dimmed} group-data-[unavailable=matching]/row:animate-matching motion-reduce:group-data-[unavailable=matching]/row:animate-none`}
         >
           <div className="flex min-w-0 items-center">
-            <span dir="auto" className="truncate type-body text-primary">{track.title}</span>
+            {titleHref ? (
+              <PrefetchLink
+                to={titleHref}
+                dir="auto"
+                onClick={(e) => e.stopPropagation()}
+                className="truncate type-body text-primary hover:underline"
+              >
+                {track.title}
+              </PrefetchLink>
+            ) : (
+              <span dir="auto" className="truncate type-body text-primary">{track.title}</span>
+            )}
             {track.explicit && <ExplicitBadge />}
             {track.preview && <PreviewBadge />}
           </div>
@@ -319,7 +334,7 @@ function Header({ showAlbum }: { showAlbum: boolean }) {
  * hover fill, the number (or artwork) turning into a play button. Long lists
  * are virtualized against the page's scroll container (prompt §3).
  */
-export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, onNearEnd, source, onPlayTrack, rowNote }: TrackListProps) {
+export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, onNearEnd, source, onPlayTrack, rowNote, titleHref }: TrackListProps) {
   const scSignedIn = useSoundCloudSignedIn();
   const scLibrary = useSoundCloudLibraryState();
   const setScLike = useSetSoundCloudTrackLike();
@@ -426,6 +441,7 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
                     onToggleScLike={handleToggleScLike}
                     onToggleScRepost={handleToggleScRepost}
                     rowNote={rowNote?.(t)}
+                    titleHref={titleHref?.(t)}
                   />
                 </div>
               );
@@ -451,6 +467,7 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
                 onToggleScLike={handleToggleScLike}
                 onToggleScRepost={handleToggleScRepost}
                 rowNote={rowNote?.(track)}
+                titleHref={titleHref?.(track)}
               />
             );
           })

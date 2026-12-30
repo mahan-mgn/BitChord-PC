@@ -203,12 +203,12 @@ export function useSoundCloudLibraryState() {
   });
 }
 
-export function useSoundCloudSelections() {
+export function useSoundCloudSelections(enabled = true) {
   const available = useSoundCloudAvailable();
   return useQuery({
     queryKey: soundCloudKeys.selections,
     queryFn: fetchSoundCloudSelections,
-    enabled: available,
+    enabled: available && enabled,
     staleTime: 10 * 60_000,
   });
 }

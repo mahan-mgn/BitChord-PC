@@ -13,7 +13,7 @@ import { SoundCloudAccountBanner } from '@/components/music/SoundCloudAccountBan
 import { EmptyState, LoadError, LoadMoreFooter, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
 import {
-  filterVisibleSoundCloudTracks,
+  collectSoundCloudStream,
   soundCloudPlaylistToMusicItem,
   soundCloudTrackIdOf,
   soundCloudTrackToTrack,
@@ -31,38 +31,6 @@ function parseStreamFilter(value: string | null): StreamFilter {
   return 'all';
 }
 
-function parseTimeMs(value: string | null | undefined): number | null {
-  if (!value) return null;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : null;
-}
-
-/**
- * Resolve a track's publish timestamp for Stream ordering.
- * Prefer `displayDate` over `releaseDate` because SoundCloud stores date-only
- * `release_date` values at midnight UTC (`T00:00:00Z`), which can sort older
- * than a track published later that same day or the day before.
- */
-function trackReleaseTimeMs(
-  track: { displayDate?: string | null; releaseDate?: string | null; createdAt?: string | null },
-  activity: SoundCloudStreamActivity | undefined,
-): number {
-  return (
-    parseTimeMs(track.displayDate) ??
-    parseTimeMs(track.releaseDate) ??
-    parseTimeMs(track.createdAt) ??
-    parseTimeMs(activity?.at) ??
-    0
-  );
-}
-
-function playlistReleaseTimeMs(
-  playlist: { releaseDate?: string | null },
-  activity: SoundCloudStreamActivity | undefined,
-): number {
-  return parseTimeMs(playlist.releaseDate) ?? parseTimeMs(activity?.at) ?? 0;
-}
-
 function getReposters(
   act: SoundCloudStreamActivity | undefined,
   excludeName: string | null | undefined,
@@ -78,26 +46,6 @@ function formatReposters(names: string[]): string {
   if (names.length === 1) return `Reposted by ${names[0]}`;
   if (names.length === 2) return `Reposted by ${names[0]} and ${names[1]}`;
   return `Reposted by ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-}
-
-function mergePageActivity(
-  prev: SoundCloudStreamActivity | undefined,
-  next: SoundCloudStreamActivity,
-): SoundCloudStreamActivity {
-  const nextNames = next.byList?.filter(Boolean) ?? (next.kind === 'repost' && next.by ? [next.by] : []);
-  if (!prev) {
-    return nextNames.length > 0 ? { ...next, byList: [...nextNames] } : next;
-  }
-  const merged = [...(prev.byList?.filter(Boolean) ?? (prev.kind === 'repost' && prev.by ? [prev.by] : []))];
-  for (const name of nextNames) {
-    if (!merged.some((existing) => existing.toLowerCase() === name.toLowerCase())) {
-      merged.push(name);
-    }
-  }
-  if (next.kind === 'upload' && prev.kind === 'repost') {
-    return merged.length > 0 ? { ...next, byList: merged } : next;
-  }
-  return merged.length > 0 ? { ...prev, byList: merged } : prev;
 }
 
 interface SoundCloudStreamViewProps {
@@ -143,46 +91,12 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
   const headerRight = <CatalogSwitcher className="sm:hidden" />;
 
   const { allTracks, allPlaylists, trackActivity, playlistActivity } = useMemo(() => {
-    const pages = stream.data?.pages ?? [];
-    const seenTracks = new Set<string>();
-    const seenPlaylists = new Set<string>();
-    const tAct: Record<string, SoundCloudStreamActivity> = {};
-    const pAct: Record<string, SoundCloudStreamActivity> = {};
-    const rawTracks = [];
-    const rawPlaylists = [];
-
-    for (const page of pages) {
-      if (page.trackActivity) {
-        for (const [id, meta] of Object.entries(page.trackActivity)) {
-          tAct[id] = mergePageActivity(tAct[id], meta);
-        }
-      }
-      if (page.playlistActivity) {
-        for (const [id, meta] of Object.entries(page.playlistActivity)) {
-          pAct[id] = mergePageActivity(pAct[id], meta);
-        }
-      }
-      for (const t of page.tracks) {
-        if (seenTracks.has(t.id)) continue;
-        seenTracks.add(t.id);
-        rawTracks.push(t);
-      }
-      for (const pl of page.playlists) {
-        if (seenPlaylists.has(pl.id)) continue;
-        seenPlaylists.add(pl.id);
-        rawPlaylists.push(pl);
-      }
-    }
-
-    const visibleTracks = filterVisibleSoundCloudTracks(rawTracks, hidePreviews);
-    visibleTracks.sort((a, b) => trackReleaseTimeMs(b, tAct[b.id]) - trackReleaseTimeMs(a, tAct[a.id]));
-    rawPlaylists.sort((a, b) => playlistReleaseTimeMs(b, pAct[b.id]) - playlistReleaseTimeMs(a, pAct[a.id]));
-
+    const collected = collectSoundCloudStream(stream.data?.pages ?? [], hidePreviews);
     return {
-      allTracks: visibleTracks,
-      allPlaylists: rawPlaylists,
-      trackActivity: tAct,
-      playlistActivity: pAct,
+      allTracks: collected.tracks,
+      allPlaylists: collected.playlists,
+      trackActivity: collected.trackActivity,
+      playlistActivity: collected.playlistActivity,
     };
   }, [stream.data, hidePreviews]);
 
@@ -300,33 +214,10 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
     pages: NonNullable<typeof stream.data>['pages'],
     activeFilter: StreamFilter,
   ): number => {
-    const tSeen = new Set<string>();
-    const pSeen = new Set<string>();
-    const tAct: Record<string, SoundCloudStreamActivity> = {};
-    const pAct: Record<string, SoundCloudStreamActivity> = {};
-    const rawT = [];
-    const rawP = [];
-    for (const page of pages) {
-      if (page.trackActivity) {
-        for (const [id, meta] of Object.entries(page.trackActivity)) tAct[id] = mergePageActivity(tAct[id], meta);
-      }
-      if (page.playlistActivity) {
-        for (const [id, meta] of Object.entries(page.playlistActivity)) pAct[id] = mergePageActivity(pAct[id], meta);
-      }
-      for (const t of page.tracks) {
-        if (!tSeen.has(t.id)) {
-          tSeen.add(t.id);
-          rawT.push(t);
-        }
-      }
-      for (const pl of page.playlists) {
-        if (!pSeen.has(pl.id)) {
-          pSeen.add(pl.id);
-          rawP.push(pl);
-        }
-      }
-    }
-    const visT = filterVisibleSoundCloudTracks(rawT, hidePreviews);
+    const { tracks: visT, playlists: rawP, trackActivity: tAct, playlistActivity: pAct } = collectSoundCloudStream(
+      pages,
+      hidePreviews,
+    );
     if (activeFilter === 'all') return visT.length + rawP.length;
     if (activeFilter === 'uploads') {
       return (
@@ -466,7 +357,16 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
       {tracks.length > 0 && (
         <section className={grid.length > 0 ? 'mt-8' : 'mt-5'} aria-label="Tracks">
           {grid.length > 0 && <h2 className="mx-(--body-gutter) mb-2 type-title-2-emphasized">Tracks</h2>}
-          <TrackList tracks={tracks} variant="playlist" source={source} rowNote={rowNote} />
+          <TrackList
+            tracks={tracks}
+            variant="playlist"
+            source={source}
+            rowNote={rowNote}
+            titleHref={(track) => {
+              const id = soundCloudTrackIdOf(track.videoId);
+              return id ? `/soundcloud/track/${encodeURIComponent(id)}` : null;
+            }}
+          />
         </section>
       )}
       {counts.all > 0 && (

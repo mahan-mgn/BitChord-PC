@@ -8,6 +8,7 @@ import { SoundCloudAccountBanner } from '@/components/music/SoundCloudAccountBan
 import { EmptyState, LoadError, NeedsExtension } from '@/components/music/States';
 import type { MusicItem, Shelf } from '@/data/music/types';
 import {
+  collectSoundCloudStream,
   filterVisibleSoundCloudTracks,
   soundCloudPlaylistToMusicItem,
   soundCloudTrackToTrack,
@@ -46,7 +47,7 @@ export default function SoundCloudPage() {
   }
 
   const playlistItems: MusicItem[] = (playlists.data ?? []).map(soundCloudPlaylistToMusicItem);
-  const streamTracks = filterVisibleSoundCloudTracks(stream.data?.tracks ?? [], hidePreviews)
+  const streamTracks = collectSoundCloudStream(stream.data ? [stream.data] : [], hidePreviews).tracks
     .slice(0, 20)
     .map((t, i) => soundCloudTrackToTrack(t, i + 1));
   const chartTracks = filterVisibleSoundCloudTracks(topCharts.data?.tracks ?? [], hidePreviews)
