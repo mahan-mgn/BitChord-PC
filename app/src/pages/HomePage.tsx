@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { useAddons } from '@/addons/store';
 import { PageHeader } from '@/components/PageHeader';
 import { CatalogSwitcher } from '@/components/music/CatalogSwitcher';
 import { Shelves, TrackShelf } from '@/components/music/ShelfView';
 import { SoundCloudAccountBanner } from '@/components/music/SoundCloudAccountBanner';
+import { SoundCloudFollowingCards } from '@/components/music/SoundCloudFollowingCards';
 import { EmptyState, LoadError, LoadMoreError, LoadMoreFooter, NeedsExtension } from '@/components/music/States';
 import { useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
 import type { Shelf, Track } from '@/data/music/types';
 import {
+  collectSoundCloudStream,
   filterVisibleSoundCloudTracks,
   soundCloudPlaylistToMusicItem,
   soundCloudTrackToTrack,
@@ -47,7 +50,20 @@ function SoundCloudHomeFeed() {
   const extension = useExtension();
   const scSignedIn = useSoundCloudSignedIn();
   const hidePreviews = useAddons((s) => s.hideSoundCloudPreviews);
-  const [chip, setChip] = useState<string>('all');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const chip = searchParams.get('chip')?.trim() || 'all';
+  const setChip = (next: string) => {
+    setSearchParams(
+      (prev) => {
+        const params = new URLSearchParams(prev);
+        if (next === 'all') params.delete('chip');
+        else params.set('chip', next);
+        if (next !== 'following') params.delete('filter');
+        return params;
+      },
+      { replace: true },
+    );
+  };
 
   const history = useSoundCloudHistory(chip === 'all');
   const stream = useInfiniteSoundCloudStreamFeed(35, chip === 'all' || chip === 'following');
@@ -58,7 +74,7 @@ function SoundCloudHomeFeed() {
     30,
     chip === 'all' || chip === 'trending',
   );
-  const selections = useSoundCloudSelections();
+  const selections = useSoundCloudSelections(chip !== 'following');
 
   const isGenreChip = chip.startsWith('soundcloud:genres:');
   const genreSpec = isGenreChip ? findSoundCloudGenreSpec(chip) : null;
@@ -70,17 +86,7 @@ function SoundCloudHomeFeed() {
   const hiphopCharts = useSoundCloudCharts('top', 'soundcloud:genres:hiphoprap', 24, chip === 'all' || chip === 'trending');
 
   const streamPages = stream.data?.pages ?? [];
-  const seenStreamTracks = new Set<string>();
-  const allStreamTracks = filterVisibleSoundCloudTracks(
-    streamPages
-      .flatMap((p) => p.tracks)
-      .filter((t) => !seenStreamTracks.has(t.id) && seenStreamTracks.add(t.id)),
-    hidePreviews,
-  );
-  const seenStreamPlaylists = new Set<string>();
-  const allStreamPlaylists = streamPages
-    .flatMap((p) => p.playlists)
-    .filter((pl) => !seenStreamPlaylists.has(pl.id) && seenStreamPlaylists.add(pl.id));
+  const { tracks: allStreamTracks, playlists: allStreamPlaylists } = collectSoundCloudStream(streamPages, hidePreviews);
 
   const seenTrendingTracks = new Set<string>();
   const allTrendingTracks = filterVisibleSoundCloudTracks(
@@ -131,8 +137,6 @@ function SoundCloudHomeFeed() {
   );
 
   if (chip === 'following') {
-    const streamTracks = allStreamTracks.map((t, i) => soundCloudTrackToTrack(t, i + 1));
-    const streamPlaylists = allStreamPlaylists.map(soundCloudPlaylistToMusicItem);
     return (
       <>
         <PageHeader title="Home" right={<CatalogSwitcher className="sm:hidden" />} />
@@ -144,33 +148,9 @@ function SoundCloudHomeFeed() {
         ) : stream.isError && !stream.data ? (
           <LoadError error={stream.error} onRetry={() => void stream.refetch()} />
         ) : !stream.data ? (
-          <ShelfSkeleton kind="tracks" />
-        ) : !streamTracks.length && !streamPlaylists.length ? (
-          <EmptyState title="Your Stream is quiet" detail="Follow artists on SoundCloud to see their new tracks and playlists here." />
+          <ShelfSkeleton kind="square" />
         ) : (
-          <>
-            {streamTracks.length > 0 && (
-              <TrackShelf
-                title="From Artists You Follow"
-                to="/library/made-for-you"
-                tracks={streamTracks}
-                source={{ title: 'SoundCloud Stream', type: 'home' }}
-              />
-            )}
-            {streamPlaylists.length > 0 && (
-              <Shelves
-                shelves={[{ title: 'Playlists & Sets', strapline: null, layout: 'square', items: streamPlaylists, seeAll: null }]}
-              />
-            )}
-            <LoadMoreFooter
-              hasNextPage={stream.hasNextPage}
-              isFetchingNextPage={stream.isFetchingNextPage}
-              isError={stream.isFetchNextPageError}
-              onLoadMore={() => void stream.fetchNextPage()}
-              autoLoad={false}
-              label="Load more from Stream"
-            />
-          </>
+          <SoundCloudFollowingCards stream={stream} />
         )}
       </>
     );
