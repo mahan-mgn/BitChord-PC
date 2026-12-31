@@ -128,8 +128,13 @@ export function useRouteMemoryAndScroll(
     committedKeyRef.current = key;
     if (!el) return;
 
-    // Filter/tab URL updates keep the user's current scroll position without jumping to top.
-    if (Boolean((location.state as { preserveScroll?: boolean } | null)?.preserveScroll)) {
+    // In-place filter/tab URL updates keep the user's current scroll position without jumping
+    // to top. On Back/Forward (POP), ignore the stored preserveScroll flag so the saved offset
+    // for that history entry restores cleanly instead of being overwritten with 0.
+    if (
+      navigationType !== NavigationType.Pop &&
+      Boolean((location.state as { preserveScroll?: boolean } | null)?.preserveScroll)
+    ) {
       restoringRef.current = false;
       saveRouteScroll(key, el.scrollTop);
       return;
@@ -140,7 +145,6 @@ export function useRouteMemoryAndScroll(
       navigationType,
       restoreState: location.state,
     });
-
     if (target <= 0) {
       restoringRef.current = false;
       el.scrollTop = 0;
@@ -154,6 +158,7 @@ export function useRouteMemoryAndScroll(
     let rafId = 0;
     let observer: ResizeObserver | null = null;
     let timeoutId = 0;
+    let settledFrames = 0;
 
     const finish = () => {
       if (cancelled) return;
@@ -173,17 +178,22 @@ export function useRouteMemoryAndScroll(
       });
     };
 
-    if (Math.abs(el.scrollTop - target) <= SCROLL_EPSILON_PX) {
-      finish();
-      return () => {
-        cancelled = true;
-      };
-    }
-
+    // Wait at least two animation frames after reaching `target` before releasing the
+    // restore guard: Chromium can clamp/reset scrollTop between layout effect and paint
+    // when a virtualized or sticky-header route remounts on POP.
     const tryApply = () => {
       if (cancelled) return;
-      el.scrollTop = target;
-      if (Math.abs(el.scrollTop - target) <= SCROLL_EPSILON_PX) finish();
+      if (Math.abs(el.scrollTop - target) <= SCROLL_EPSILON_PX) {
+        settledFrames += 1;
+        if (settledFrames >= 2) {
+          finish();
+          return;
+        }
+      } else {
+        settledFrames = 0;
+        el.scrollTop = target;
+      }
+      rafId = requestAnimationFrame(tryApply);
     };
 
     el.addEventListener('wheel', finish, { passive: true, once: true });
@@ -192,7 +202,12 @@ export function useRouteMemoryAndScroll(
 
     rafId = requestAnimationFrame(tryApply);
     if (contentRef.current && typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(tryApply);
+      observer = new ResizeObserver(() => {
+        if (!cancelled && Math.abs(el.scrollTop - target) > SCROLL_EPSILON_PX) {
+          settledFrames = 0;
+          el.scrollTop = target;
+        }
+      });
       observer.observe(contentRef.current);
     }
     timeoutId = window.setTimeout(finish, RESTORE_TIMEOUT_MS);

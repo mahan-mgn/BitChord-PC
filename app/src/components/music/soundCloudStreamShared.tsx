@@ -3,7 +3,12 @@ import { AlertCircle, RefreshCw, Repeat2 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { SkeletonBlock } from '@/components/Skeleton';
-import { formatSoundCloudReposters, STREAM_NEW_WINDOW_MS } from '@/data/soundcloud/api';
+import {
+  classifySoundCloudStreamItem,
+  collectSoundCloudStream,
+  formatSoundCloudReposters,
+  STREAM_NEW_WINDOW_MS,
+} from '@/data/soundcloud/api';
 import { sizedArtwork, soundCloudArtworkFallback } from '@/lib/artwork';
 
 export type SoundCloudStreamFilter = 'all' | 'uploads' | 'reposts';
@@ -13,9 +18,9 @@ export function parseStreamFilter(value: string | null): SoundCloudStreamFilter 
   return 'all';
 }
 
-export function formatStreamAge(ms: number): string | null {
+export function formatStreamAge(ms: number, nowMs = Date.now()): string | null {
   if (!ms) return null;
-  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
   if (diffSec < 60) return 'now';
   const mins = Math.floor(diffSec / 60);
   if (mins < 60) return `${mins}m`;
@@ -34,17 +39,145 @@ export function formatStreamAbsoluteDate(ms: number): string | undefined {
   return Number.isNaN(d.getTime()) ? undefined : d.toLocaleString();
 }
 
-export function streamTrackBadge(kind: 'upload' | 'repost', activityMs: number): 'NEW TRACK' | 'UPLOAD' | 'REPOSTED' {
+export function formatStreamDateTooltip(
+  releaseMs: number,
+  activityMs: number,
+  kind: 'upload' | 'repost',
+): string | undefined {
+  const rel = formatStreamAbsoluteDate(releaseMs);
+  if (kind !== 'repost') return rel ? `Released ${rel}` : undefined;
+  const rep = formatStreamAbsoluteDate(activityMs);
+  if (rel && rep && Math.abs(activityMs - releaseMs) >= 60_000) {
+    return `Released ${rel} · Reposted ${rep}`;
+  }
+  return rel ? `Released ${rel}` : rep ? `Reposted ${rep}` : undefined;
+}
+
+/**
+ * Returns the repost event age when a repost happened meaningfully after the
+ * track/playlist release, so users can see both dates when release-sorted.
+ */
+export function formatStreamRepostAgeDiff(
+  releaseMs: number,
+  activityMs: number,
+  nowMs = Date.now(),
+): string | null {
+  if (!activityMs || !releaseMs) return null;
+  if (Math.abs(activityMs - releaseMs) < 60 * 60_000) return null;
+  const relAge = formatStreamAge(releaseMs, nowMs);
+  const actAge = formatStreamAge(activityMs, nowMs);
+  if (!actAge || actAge === relAge) return null;
+  return actAge;
+}
+
+export function streamTrackBadge(kind: 'upload' | 'repost', activityMs: number, nowMs = Date.now()): 'NEW TRACK' | 'UPLOAD' | 'REPOSTED' {
   if (kind === 'repost') return 'REPOSTED';
-  if (activityMs > 0 && Date.now() - activityMs <= STREAM_NEW_WINDOW_MS) return 'NEW TRACK';
+  if (activityMs > 0 && nowMs - activityMs <= STREAM_NEW_WINDOW_MS) return 'NEW TRACK';
   return 'UPLOAD';
 }
 
-export function streamPlaylistBadge(isAlbum: boolean, kind: 'upload' | 'repost', activityMs: number): string {
+export function streamPlaylistBadge(isAlbum: boolean, kind: 'upload' | 'repost', activityMs: number, nowMs = Date.now()): string {
   const noun = isAlbum ? 'ALBUM' : 'SET';
   if (kind === 'repost') return `REPOSTED ${noun}`;
-  if (activityMs > 0 && Date.now() - activityMs <= STREAM_NEW_WINDOW_MS) return `NEW ${noun}`;
+  if (activityMs > 0 && nowMs - activityMs <= STREAM_NEW_WINDOW_MS) return `NEW ${noun}`;
   return noun;
+}
+
+export interface ScanLoadMoreStreamOptions {
+  filter: SoundCloudStreamFilter;
+  hasNextPage: boolean;
+  pages: import('@bitchord/shared/bridge').SoundCloudStreamFeedResult[];
+  hidePreviews: boolean;
+  myUserId: string | null;
+  myUserName: string | null;
+  /** Complete (non-truncated) set of followed artist IDs for deterministic intrinsic classification. */
+  followedUserIds?: Iterable<string> | null;
+  maxScanPages?: number;
+  fetchNextPage: () => Promise<{
+    data?: { pages: import('@bitchord/shared/bridge').SoundCloudStreamFeedResult[] };
+    hasNextPage?: boolean;
+    isFetchNextPageError?: boolean;
+    error?: unknown;
+  }>;
+  onProgress?: (done: number, max: number) => void;
+}
+
+export interface ScanLoadMoreStreamResult {
+  foundNew: boolean;
+  pagesScanned: number;
+  hasNextPage: boolean;
+  error: string | null;
+}
+
+/**
+ * Shared Load More scanner for Library Stream and Home Following:
+ * - Auto-advances past pages that yield 0 new qualifying items (including self-repost-only pages).
+ * - When `followedUserIds` is known, classification is intrinsic from depth 0 so only newly
+ *   added items in the active filter count as progress; otherwise falls back to detecting items
+ *   whose merged category entered the active filter.
+ * - Stops cleanly when the cursor ends or stops advancing, preventing dead buttons / no-op clicks.
+ */
+export async function scanLoadMoreStream(opts: ScanLoadMoreStreamOptions): Promise<ScanLoadMoreStreamResult> {
+  const maxPages = opts.maxScanPages ?? 6;
+  const userOpts = {
+    currentUserId: opts.myUserId,
+    currentUserName: opts.myUserName,
+    followedUserIds: opts.followedUserIds,
+  };
+  const hasDeterministicFollows = opts.followedUserIds != null;
+  const snapshotCategoryMap = (pages: import('@bitchord/shared/bridge').SoundCloudStreamFeedResult[]) => {
+    const collected = collectSoundCloudStream(pages, opts.hidePreviews, userOpts);
+    const map = new Map<string, string>();
+    for (const t of collected.tracks) {
+      map.set(`t:${t.id}`, classifySoundCloudStreamItem(collected.trackActivity[t.id], opts.myUserName, opts.myUserId));
+    }
+    for (const pl of collected.playlists) {
+      map.set(`p:${pl.id}`, classifySoundCloudStreamItem(collected.playlistActivity[pl.id], opts.myUserName, opts.myUserId));
+    }
+    return map;
+  };
+
+  const before = snapshotCategoryMap(opts.pages);
+  let prevPageCount = opts.pages.length;
+  let pagesScanned = 0;
+  let canContinue = opts.hasNextPage;
+
+  while (pagesScanned < maxPages && canContinue) {
+    const res = await opts.fetchNextPage();
+    pagesScanned += 1;
+    opts.onProgress?.(pagesScanned, maxPages);
+    if (res.isFetchNextPageError || !res.data) {
+      return {
+        foundNew: false,
+        pagesScanned,
+        hasNextPage: canContinue,
+        error: res.error instanceof Error ? res.error.message : 'Couldn’t load more from Stream.',
+      };
+    }
+    const nextPages = res.data.pages;
+    canContinue = Boolean(res.hasNextPage);
+    if (nextPages.length <= prevPageCount) {
+      return { foundNew: false, pagesScanned, hasNextPage: false, error: null };
+    }
+    prevPageCount = nextPages.length;
+
+    const after = snapshotCategoryMap(nextPages);
+    const expectedCategory = opts.filter === 'uploads' ? 'upload' : opts.filter === 'reposts' ? 'repost' : null;
+    for (const [key, cat] of after) {
+      if (cat === 'self-repost') continue;
+      if (expectedCategory === null) {
+        if (!before.has(key)) return { foundNew: true, pagesScanned, hasNextPage: canContinue, error: null };
+      } else if (hasDeterministicFollows) {
+        if (cat === expectedCategory && !before.has(key)) {
+          return { foundNew: true, pagesScanned, hasNextPage: canContinue, error: null };
+        }
+      } else if (cat === expectedCategory && before.get(key) !== expectedCategory) {
+        return { foundNew: true, pagesScanned, hasNextPage: canContinue, error: null };
+      }
+    }
+  }
+
+  return { foundNew: false, pagesScanned, hasNextPage: canContinue, error: null };
 }
 
 /**
@@ -249,9 +382,9 @@ export function FollowingGridSkeleton() {
         <div className="h-8 w-24 rounded-pill bg-quinary animate-pulse" />
         <div className="h-8 w-24 rounded-pill bg-quinary animate-pulse" />
       </div>
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 min-[980px]:grid-cols-3 min-[1220px]:grid-cols-4 min-[1540px]:grid-cols-5" aria-hidden="true">
+      <div className="grid grid-cols-2 gap-4 sm:gap-5 min-[980px]:grid-cols-3 min-[1220px]:grid-cols-4 min-[1540px]:grid-cols-5" aria-hidden="true">
         {Array.from({ length: 10 }, (_, i) => (
-          <SkeletonBlock key={i} aspectRatio="1 / 1" radius="16px" />
+          <SkeletonBlock key={i} aspectRatio="4 / 5" radius="16px" />
         ))}
       </div>
     </div>

@@ -12,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Dialog, DialogButton, dialogField } from '@/components/Dialog';
@@ -294,7 +294,7 @@ function AddSoundCloudTracksDialog({
 const REORDER_ROW_HEIGHT = 54;
 const REORDER_VIRTUALIZE_FROM = 80;
 
-function ReorderTracksEditor({
+export function ReorderTracksEditor({
   tracks,
   saving,
   onSave,
@@ -310,6 +310,7 @@ function ReorderTracksEditor({
   const [overIndex, setOverIndex] = useState<number | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
 
   useEffect(() => {
     setItems(tracks);
@@ -319,6 +320,17 @@ function ReorderTracksEditor({
     setScrollElement(document.getElementById('scrollable-page'));
   }, []);
 
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const measure = () => setScrollMargin(el.offsetTop);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    if (el.parentElement) observer.observe(el.parentElement);
+    return () => observer.disconnect();
+  }, [items.length]);
+
   const virtual = items.length >= REORDER_VIRTUALIZE_FROM;
   const virtualizer = useVirtualizer({
     count: virtual ? items.length : 0,
@@ -326,7 +338,7 @@ function ReorderTracksEditor({
     estimateSize: () => REORDER_ROW_HEIGHT,
     overscan: 10,
     getItemKey: (idx) => items[idx]?.videoId ?? idx,
-    scrollMargin: listRef.current?.offsetTop ?? 0,
+    scrollMargin,
   });
 
   const move = (from: number, to: number) => {
@@ -746,13 +758,13 @@ export default function SoundCloudPlaylistPage() {
       {reordering && isOwned ? (
         <ReorderTracksEditor
           tracks={tracks}
-          saving={false}
+          saving={updateTracks.isPending}
           onCancel={() => setReordering(false)}
           onSave={(orderedTrackIds) => {
-            setReordering(false);
             updateTracks.mutate(
               { playlistId: data.id, trackIds: orderedTrackIds },
               {
+                onSuccess: () => setReordering(false),
                 onError: (err) =>
                   toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t save playlist order'),
               },

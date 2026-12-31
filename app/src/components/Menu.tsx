@@ -293,6 +293,8 @@ interface MenuItemProps {
   description?: string | null;
   /** Shows a checkmark (a radio-style choice); null leaves the space empty. */
   checked?: boolean | null;
+  /** Optional ARIA role override when `checked` is provided (defaults to `menuitemradio`). */
+  menuRole?: 'menuitemradio' | 'menuitemcheckbox';
   destructive?: boolean;
   disabled?: boolean;
   /** Extra text at the trailing edge. */
@@ -305,6 +307,7 @@ export function MenuItem({
   icon,
   description,
   checked,
+  menuRole = 'menuitemradio',
   destructive,
   disabled,
   trailing,
@@ -313,7 +316,7 @@ export function MenuItem({
   return (
     <button
       className="flex min-h-7 w-full items-center gap-2 rounded-[9px] px-2 py-1 text-start type-body text-primary transition-colors duration-100 enabled:hover:bg-quinary focus-visible:bg-quinary disabled:text-tertiary data-destructive:text-destructive"
-      role={checked === undefined ? 'menuitem' : 'menuitemradio'}
+      role={checked === undefined ? 'menuitem' : menuRole}
       aria-checked={checked === undefined ? undefined : !!checked}
       data-destructive={destructive || undefined}
       disabled={disabled}

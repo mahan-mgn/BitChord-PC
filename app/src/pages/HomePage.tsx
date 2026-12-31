@@ -23,6 +23,7 @@ import {
   useInfiniteSoundCloudStreamFeed,
   useSoundCloudCharts,
   useSoundCloudHistory,
+  useSoundCloudLibraryState,
   useSoundCloudSearch,
   useSoundCloudSelections,
 } from '@/data/soundcloud/queries';
@@ -70,6 +71,7 @@ function SoundCloudHomeFeed() {
   };
 
   const history = useSoundCloudHistory(chip === 'all');
+  const libraryState = useSoundCloudLibraryState();
   const stream = useInfiniteSoundCloudStreamFeed(35, chip === 'all' || chip === 'following');
   const topAll = useSoundCloudCharts('top', 'soundcloud:genres:all-music', 30, chip === 'all');
   const trendingAll = useInfiniteSoundCloudCharts(
@@ -89,10 +91,21 @@ function SoundCloudHomeFeed() {
   const electronicCharts = useSoundCloudCharts('top', 'soundcloud:genres:electronic', 24, chip === 'all' || chip === 'trending');
   const hiphopCharts = useSoundCloudCharts('top', 'soundcloud:genres:hiphoprap', 24, chip === 'all' || chip === 'trending');
 
+  const myUserId = scAuth.state === 'ready' ? scAuth.auth.user?.id ?? null : null;
+  const myUserName = scAuth.state === 'ready' ? scAuth.auth.user?.name ?? null : null;
+  const followedUserIds =
+    libraryState.data && !libraryState.data.followingTruncated ? libraryState.data.followingIds : null;
   const streamPages = stream.data?.pages;
   const { tracks: allStreamTracks, playlists: allStreamPlaylists } = useMemo(
-    () => collectSoundCloudStream(streamPages ?? [], hidePreviews),
-    [streamPages, hidePreviews],
+    () =>
+      scAuth.state === 'ready'
+        ? collectSoundCloudStream(streamPages ?? [], hidePreviews, {
+            currentUserId: myUserId,
+            currentUserName: myUserName,
+            followedUserIds,
+          })
+        : { tracks: [], playlists: [], trackActivity: {}, playlistActivity: {} },
+    [scAuth.state, streamPages, hidePreviews, myUserId, myUserName, followedUserIds],
   );
 
   const seenTrendingTracks = new Set<string>();
@@ -316,11 +329,8 @@ function SoundCloudHomeFeed() {
   }
 
   const recentTracks = (history.data ?? []).slice(0, 20).map((t, i) => soundCloudTrackToTrack(t, i + 1));
-  const recentIds = new Set(recentTracks.map((t) => t.videoId));
-  // Avoid duplicating songs already shown right above in Recently Played.
-  const streamTracks = allStreamTracks
-    .map((t, i) => soundCloudTrackToTrack(t, i + 1))
-    .filter((t) => !recentIds.has(t.videoId));
+  // Stream · Following mirrors Library Stream canonical order with NO cross-shelf dedupe against Recently Played.
+  const streamTracks = allStreamTracks.map((t, i) => soundCloudTrackToTrack(t, i + 1));
   const streamPlaylists = allStreamPlaylists.map(soundCloudPlaylistToMusicItem);
   const topTracks = filterVisibleSoundCloudTracks(topAll.data?.tracks ?? [], hidePreviews).map((t, i) =>
     soundCloudTrackToTrack(t, i + 1),
@@ -358,6 +368,16 @@ function SoundCloudHomeFeed() {
         </div>
       ) : (
         <>
+          {scSignedIn && history.isError && !history.data && (
+            <section className="mx-(--body-gutter) mt-6" aria-label={RECENT_TITLE}>
+              <h2 className="mb-3 type-title-2-emphasized">{RECENT_TITLE}</h2>
+              <StreamInlineAlert
+                message={`Couldn’t load ${RECENT_TITLE}: ${history.error instanceof Error ? history.error.message : String(history.error)}`}
+                onRetry={() => void history.refetch()}
+                retrying={history.isFetching}
+              />
+            </section>
+          )}
           {scSignedIn && recentTracks.length > 0 && (
             <TrackShelf
               title={RECENT_TITLE}
@@ -375,13 +395,14 @@ function SoundCloudHomeFeed() {
               />
             </div>
           )}
-          {scSignedIn && !stream.data && !stream.isError && <ShelfSkeleton kind="tracks" />}
-          {scSignedIn && streamTracks.length > 0 && (
+          {scSignedIn && (scAuth.state !== 'ready' || (!stream.data && !stream.isError)) && <ShelfSkeleton kind="tracks" />}
+          {scSignedIn && scAuth.state === 'ready' && streamTracks.length > 0 && (
             <TrackShelf
               title="Stream · Following"
               to="/soundcloud/stream"
               tracks={streamTracks}
               source={SOUNDCLOUD_STREAM_SOURCE}
+              flow="row"
             />
           )}
           {scSignedIn && streamPlaylists.length > 0 && (

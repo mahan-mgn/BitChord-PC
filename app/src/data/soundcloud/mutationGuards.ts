@@ -658,69 +658,44 @@ export function applySelfRepostToStreamItem<T extends { id: string; repostsCount
   activityMap: Record<string, SoundCloudStreamActivity> | undefined,
   itemId: string,
   reposted: boolean,
-  itemMeta: T | null,
+  _itemMeta: T | null,
   myUser: { id: string | null; name: string | null },
-  isFirstPage: boolean,
+  _isFirstPage: boolean,
   countDelta = 0,
 ): { items: T[]; activity: Record<string, SoundCloudStreamActivity> | undefined; changed: boolean } {
   const myId = myUser.id?.trim() || null;
-  const myName = myUser.name?.trim() || 'You';
+  const myName = myUser.name?.trim() || null;
   const prevAct = activityMap?.[itemId];
   const existsIdx = items.findIndex((x) => x.id === itemId);
 
   if (reposted) {
-    const nextActivity: Record<string, SoundCloudStreamActivity> = { ...(activityMap ?? {}) };
-    if (existsIdx >= 0) {
-      const existingActors = rawActorsOf(prevAct);
-      const hasSelf = existingActors.some((a) => isSameActor(a, myId, myName));
-      const mergedActors = hasSelf ? existingActors : [{ id: myId, name: myName }, ...existingActors];
-      const nextAct: SoundCloudStreamActivity = prevAct
-        ? {
-            ...prevAct,
-            byActors: mergedActors,
-            byList: mergedActors.map((a) => a.name),
-          }
-        : {
-            kind: 'repost',
-            by: myName,
-            byId: myId,
-            byActors: mergedActors,
-            byList: mergedActors.map((a) => a.name),
-            at: new Date().toISOString(),
-          };
-      nextActivity[itemId] = nextAct;
+    // Self-reposts are NEVER Stream/Following activities: do not insert the item
+    // into Stream or add the current user to its reposter attribution.
+    // Still keep embedded repostsCount updated in place if the item is already present.
+    if (existsIdx >= 0 && countDelta !== 0 && items[existsIdx]?.repostsCount != null) {
       const nextItems = items.map((x, idx) =>
-        idx === existsIdx && countDelta !== 0 && x.repostsCount != null
+        idx === existsIdx && x.repostsCount != null
           ? { ...x, repostsCount: Math.max(0, x.repostsCount + countDelta) }
           : x,
       );
-      return { items: nextItems, activity: nextActivity, changed: true };
-    }
-    if (isFirstPage && itemMeta) {
-      const patchedMeta =
-        countDelta !== 0 && itemMeta.repostsCount != null
-          ? { ...itemMeta, repostsCount: Math.max(0, itemMeta.repostsCount + countDelta) }
-          : itemMeta;
-      nextActivity[itemId] = {
-        kind: 'repost',
-        by: myName,
-        byId: myId,
-        byActors: [{ id: myId, name: myName }],
-        byList: [myName],
-        at: new Date().toISOString(),
-      };
-      return { items: prependUnique(items, patchedMeta), activity: nextActivity, changed: true };
+      return { items: nextItems, activity: activityMap, changed: true };
     }
     return { items, activity: activityMap, changed: false };
   }
 
-  // Unrepost
+  // Unrepost: strip self from stale cache attribution if present; drop ONLY if it was a
+  // self-only repost in stale cache (never drop upload-qualified or other-repost items).
   if (existsIdx < 0 && !prevAct) {
     return { items, activity: activityMap, changed: false };
   }
   const existingActors = rawActorsOf(prevAct);
   const remainingActors = existingActors.filter((a) => !isSameActor(a, myId, myName));
-  const isSelfOnlyRepost = Boolean(prevAct && prevAct.kind === 'repost' && remainingActors.length === 0);
+  const isSelfOnlyRepost = Boolean(
+    prevAct &&
+      prevAct.kind === 'repost' &&
+      existingActors.some((a) => isSameActor(a, myId, myName)) &&
+      remainingActors.length === 0,
+  );
 
   if (isSelfOnlyRepost) {
     const nextActivity: Record<string, SoundCloudStreamActivity> = { ...(activityMap ?? {}) };

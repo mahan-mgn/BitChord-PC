@@ -54,9 +54,14 @@ export function toTrack(item: Track | MusicItem, fallbackArtwork?: string | null
 }
 
 /** One song on its own (Search, Home, a shelf): the queue is that song, then AutoPlay. */
-export function playTrack(item: Track | MusicItem, fallbackArtwork?: string | null, source?: QueueSource) {
+export function playTrack(
+  item: Track | MusicItem,
+  fallbackArtwork?: string | null,
+  source?: QueueSource,
+  options?: { startSec?: number | null },
+) {
   const track = toTrack(item, fallbackArtwork);
-  usePlayer.getState().playTrack(track, source ?? { title: track.title, type: 'other' });
+  usePlayer.getState().playTrack(track, source ?? { title: track.title, type: 'other' }, options);
 }
 
 export interface ListContext {

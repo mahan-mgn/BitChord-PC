@@ -119,7 +119,8 @@ const setProgress = (videoId: string, fraction: number | null, track?: Track) =>
     const activeMeta = { ...s.activeMeta };
     if (fraction === null) {
       delete active[videoId];
-      delete activeMeta[videoId];
+      // Preserve metadata for failed downloads so /downloads keeps showing title/artist and Retry.
+      if (!(videoId in s.failed)) delete activeMeta[videoId];
     } else {
       active[videoId] = Math.max(0, Math.min(1, fraction));
       if (track) activeMeta[videoId] = track;
@@ -130,9 +131,14 @@ const setProgress = (videoId: string, fraction: number | null, track?: Track) =>
 const setFailure = (videoId: string, reason: string | null) =>
   useDownloads.setState((s) => {
     const failed = { ...s.failed };
-    if (reason === null) delete failed[videoId];
-    else failed[videoId] = reason;
-    return { failed };
+    const activeMeta = { ...s.activeMeta };
+    if (reason === null) {
+      delete failed[videoId];
+      if (!(videoId in s.active)) delete activeMeta[videoId];
+    } else {
+      failed[videoId] = reason;
+    }
+    return { failed, activeMeta };
   });
 
 export function cancelDownload(videoId: string): void {

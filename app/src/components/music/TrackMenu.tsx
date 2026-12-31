@@ -171,10 +171,15 @@ function SoundCloudPlaylistChoices({
   const [newTitle, setNewTitle] = useState('');
   const [newSharing, setNewSharing] = useState<'private' | 'public'>('private');
   const count = trackIds.length;
-  const ownedSet = new Set(libraryState.data?.ownedPlaylistIds ?? []);
-  const editable = (playlists.data ?? []).filter(
-    (p) => p.id !== 'likes' && (ownedSet.size === 0 || ownedSet.has(p.id)),
-  );
+  const libraryReady = Boolean(libraryState.data) && !libraryState.isError;
+  const ownedSet = new Set(libraryReady ? (libraryState.data?.ownedPlaylistIds ?? []) : []);
+  // Only expose playlists confirmed as owned by the current user; never fall back to showing
+  // liked/reposted playlists from other users while loading, errored, or when user owns 0 playlists.
+  const editable = libraryReady
+    ? (playlists.data ?? []).filter((p) => p.id !== 'likes' && ownedSet.has(p.id))
+    : [];
+  const isError = playlists.isError || libraryState.isError;
+  const isLoading = !isError && (playlists.isPending || !libraryReady);
 
   return (
     <>
@@ -251,22 +256,20 @@ function SoundCloudPlaylistChoices({
           </div>
         </form>
       )}
-      {playlists.isPending && (
+      {isLoading ? (
         <MenuItem disabled onSelect={() => {}}>
           Loading…
         </MenuItem>
-      )}
-      {playlists.isError && (
+      ) : isError ? (
         <MenuItem disabled onSelect={() => {}}>
           Couldn’t load your playlists
         </MenuItem>
-      )}
-      {editable.length === 0 && !playlists.isPending && (
+      ) : editable.length === 0 ? (
         <MenuItem disabled onSelect={() => {}}>
           No owned playlists yet
         </MenuItem>
-      )}
-      {editable.map((pl) => {
+      ) : null}
+      {!isLoading && !isError && editable.map((pl) => {
         const cachedDetail = queryClient.getQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(pl.id));
         const metaTracks = cachedDetail?.tracks ?? pl.tracks ?? getSoundCloudPlaylistMeta(pl.id)?.tracks ?? null;
         const memberSet = new Set(metaTracks?.map((t) => t.id) ?? []);
@@ -283,6 +286,7 @@ function SoundCloudPlaylistChoices({
           <MenuItem
             key={pl.id}
             checked={allPresent}
+            menuRole="menuitemcheckbox"
             disabled={isTemp}
             trailing={
               <span className="type-caption-1 tabular-nums text-tertiary">

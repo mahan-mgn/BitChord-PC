@@ -399,11 +399,24 @@ export function streamTrackActivityTimeMs(
   return parseTimeMs(activity?.at) ?? streamTrackReleaseTimeMs(track, undefined);
 }
 
-export function streamPlaylistActivityTimeMs(
-  playlist: { releaseDate?: string | null },
+export function streamPlaylistReleaseTimeMs(
+  playlist: { displayDate?: string | null; releaseDate?: string | null; createdAt?: string | null },
   activity: SoundCloudStreamActivity | undefined,
 ): number {
-  return parseTimeMs(activity?.at) ?? parseTimeMs(playlist.releaseDate) ?? 0;
+  return (
+    parseTimeMs(playlist.displayDate) ??
+    parseTimeMs(playlist.releaseDate) ??
+    parseTimeMs(playlist.createdAt) ??
+    parseTimeMs(activity?.at) ??
+    0
+  );
+}
+
+export function streamPlaylistActivityTimeMs(
+  playlist: { displayDate?: string | null; releaseDate?: string | null; createdAt?: string | null },
+  activity: SoundCloudStreamActivity | undefined,
+): number {
+  return parseTimeMs(activity?.at) ?? streamPlaylistReleaseTimeMs(playlist, undefined);
 }
 
 export function mergeSoundCloudTrack(prev: SoundCloudTrack, next: SoundCloudTrack): SoundCloudTrack {
@@ -423,6 +436,11 @@ export function mergeSoundCloudTrack(prev: SoundCloudTrack, next: SoundCloudTrac
     commentCount: newer.commentCount ?? older.commentCount,
     publisherMetadata: newer.publisherMetadata ?? older.publisherMetadata,
     waveformUrl: newer.waveformUrl ?? older.waveformUrl,
+    releaseDate: newer.releaseDate ?? older.releaseDate,
+    displayDate: newer.displayDate ?? older.displayDate,
+    createdAt: newer.createdAt ?? older.createdAt,
+    lastModified: newer.lastModified ?? older.lastModified,
+    artistVerified: newer.artistVerified ?? older.artistVerified,
   };
 }
 
@@ -435,8 +453,55 @@ export function mergeSoundCloudPlaylist(prev: SoundCloudPlaylist, next: SoundClo
     likesCount: next.likesCount ?? prev.likesCount,
     repostsCount: next.repostsCount ?? prev.repostsCount,
     releaseDate: next.releaseDate ?? prev.releaseDate,
+    displayDate: next.displayDate ?? prev.displayDate,
+    createdAt: next.createdAt ?? prev.createdAt,
     setType: next.setType ?? prev.setType,
     description: next.description ?? prev.description,
+  };
+}
+
+export function compareSoundCloudIdsDesc(a: string, b: string): number {
+  if (/^\d+$/.test(a) && /^\d+$/.test(b)) {
+    const ba = BigInt(a);
+    const bb = BigInt(b);
+    if (bb > ba) return 1;
+    if (bb < ba) return -1;
+    return 0;
+  }
+  if (b > a) return 1;
+  if (b < a) return -1;
+  return 0;
+}
+
+function sanitizeActivityForUser(
+  act: SoundCloudStreamActivity,
+  excludeName: string | null | undefined,
+  excludeUserId?: string | null,
+): SoundCloudStreamActivity {
+  const myId = excludeUserId?.trim() || '';
+  const excluded = excludeName?.trim().toLowerCase() || '';
+  if (!myId && !excluded) return act;
+  const filteredActors = rawReposterActors(act).filter((actor) => {
+    if (myId && actor.id) return actor.id !== myId;
+    if (excluded) return actor.name.toLowerCase() !== excluded;
+    return true;
+  });
+  const names = filteredActors.map((a) => a.name);
+  if (act.kind === 'upload') {
+    if (filteredActors.length === rawReposterActors(act).length) return act;
+    return { ...act, byActors: filteredActors, byList: names };
+  }
+  const primaryMatchesSelf = Boolean(
+    (myId && act.byId && act.byId.trim() === myId) || (!act.byId && excluded && act.by?.trim().toLowerCase() === excluded),
+  );
+  if (!primaryMatchesSelf && filteredActors.length === rawReposterActors(act).length) return act;
+  const nextPrimary = filteredActors[0] ?? null;
+  return {
+    ...act,
+    by: nextPrimary?.name ?? null,
+    byId: nextPrimary?.id ?? null,
+    byActors: filteredActors,
+    byList: names,
   };
 }
 
@@ -444,112 +509,217 @@ export function mergeSoundCloudStreamActivity(
   prev: SoundCloudStreamActivity | undefined,
   next: SoundCloudStreamActivity,
 ): SoundCloudStreamActivity {
-  const mergeActors = (a: SoundCloudStreamActivity | undefined, b: SoundCloudStreamActivity) => {
-    const actors: SoundCloudStreamReposter[] = [];
-    const names: string[] = [];
-    for (const candidate of [...rawReposterActors(a), ...rawReposterActors(b)]) {
-      const name = candidate.name.trim();
-      if (!name) continue;
-      const id = candidate.id?.trim() || null;
-      const exists = actors.some((existing) =>
-        id && existing.id ? existing.id === id : existing.name.toLowerCase() === name.toLowerCase(),
-      );
-      if (!exists) actors.push({ id, name });
+  const prevMs = parseTimeMs(prev?.at) ?? 0;
+  const nextMs = parseTimeMs(next.at) ?? 0;
+  // Direct upload metadata always beats repost metadata (keeping non-self reposters in
+  // byList/byActors) so tracks from followed artists stay under Uploads even when reposted
+  // later. Among same-kind entries, the newer timestamp wins.
+  const winner = !prev
+    ? next
+    : next.kind === 'upload' && prev.kind === 'repost'
+      ? next
+      : prev.kind === 'upload' && next.kind === 'repost'
+        ? prev
+        : nextMs > prevMs
+          ? next
+          : prev;
+  const loser = !prev ? undefined : winner === next ? prev : next;
+
+  const actors: SoundCloudStreamReposter[] = [];
+  const names: string[] = [];
+  const pushActor = (candidate: SoundCloudStreamReposter, preferName = false) => {
+    const name = candidate.name.trim();
+    if (!name) return;
+    const id = candidate.id?.trim() || null;
+    const existingIdx = actors.findIndex((existing) =>
+      id && existing.id ? existing.id === id : existing.name.toLowerCase() === name.toLowerCase(),
+    );
+    if (existingIdx < 0) {
+      actors.push({ id, name });
       if (!names.some((existing) => existing.toLowerCase() === name.toLowerCase())) names.push(name);
+      return;
     }
-    return actors.length > 0 ? { byList: names, byActors: actors } : {};
+    const existing = actors[existingIdx]!;
+    if (preferName && existing.name !== name) {
+      const oldName = existing.name;
+      actors[existingIdx] = { id: existing.id ?? id, name };
+      const nameIdx = names.findIndex((n) => n.toLowerCase() === oldName.toLowerCase());
+      if (nameIdx >= 0) names[nameIdx] = name;
+    } else if (!existing.id && id) {
+      actors[existingIdx] = { ...existing, id };
+    }
   };
-  if (!prev) {
-    const extra = mergeActors(undefined, next);
-    return { ...next, ...extra };
+  if (winner.kind === 'repost' && winner.by?.trim()) {
+    pushActor({ id: winner.byId?.trim() || null, name: winner.by.trim() }, true);
   }
-  const extra = mergeActors(prev, next);
-  if (next.kind === 'upload' && prev.kind === 'repost') {
-    return { ...next, ...extra };
+  for (const candidate of rawReposterActors(winner)) {
+    pushActor(candidate, true);
   }
-  if (prev.kind === 'upload') {
-    return { ...prev, ...extra };
+  if (loser) {
+    for (const candidate of rawReposterActors(loser)) {
+      pushActor(candidate, false);
+    }
   }
-  const prevAt = parseTimeMs(prev.at) ?? 0;
-  const nextAt = parseTimeMs(next.at) ?? 0;
-  const winner = nextAt > prevAt ? next : prev;
+  const extra = actors.length > 0 ? { byList: names, byActors: actors } : {};
   return { ...winner, ...extra };
 }
 
 /**
- * Collect, deduplicate (merging freshest metadata in place), merge activity metadata,
- * filter previews, and preserve stable activity-time page order across SoundCloud Stream
- * pages so `Load more` never scrambles earlier rows or jumps scroll position.
+ * Client-side timeout budget for serialized SoundCloud writes.
+ *
+ * Timeout contract (paired with `desktop/src/soundcloudBridge.ts`):
+ * - Desktop `writeQueue` enforces `DEFAULT_WRITE_BUDGET_MS` (45 s total: queue wait +
+ *   `PAGE_READY_TIMEOUT_MS` 12 s + `REQUEST_TIMEOUT_MS` 15 s + 2 s outer grace).
+ * - If a write's budget expires before `fetch()` executes, desktop returns
+ *   `abortedBeforeSend: true` (never executed, never falls back to direct `fetch()`),
+ *   allowing an honest UI rollback.
+ * - Client write calls wait up to `WRITE_TIMEOUT_MS` (60 s) so a queued write never
+ *   times out client-side while the desktop executor later executes it.
+ */
+export const SOUNDCLOUD_WRITE_TIMEOUT_MS = 60_000;
+const SOUNDCLOUD_TELEMETRY_TIMEOUT_MS = 30_000;
+
+export interface CollectSoundCloudStreamOptions {
+  currentUserId?: string | null;
+  currentUserName?: string | null;
+  /** Complete (non-truncated) set of followed artist IDs for deterministic intrinsic classification. */
+  followedUserIds?: Iterable<string> | null;
+}
+
+/**
+ * Deterministic intrinsic classification for Stream items:
+ * When the uploader is in the user's followed-artist set, the item is ALWAYS classified
+ * as `'upload'` (preserving any non-self reposters for `"Also reposted by X"`), so
+ * arrival order or pagination depth can never flip a track from `Reposts` to `Uploads`.
+ */
+export function resolveIntrinsicStreamActivity(
+  act: SoundCloudStreamActivity | undefined,
+  uploaderId: string | null | undefined,
+  followedUserIds: ReadonlySet<string> | null | undefined,
+): SoundCloudStreamActivity | undefined {
+  if (!act || act.kind === 'upload' || !followedUserIds || !uploaderId) return act;
+  if (!followedUserIds.has(uploaderId)) return act;
+  const actors = rawReposterActors(act);
+  const names = actors.map((a) => a.name);
+  return {
+    ...act,
+    kind: 'upload',
+    ...(actors.length > 0 ? { byActors: actors, byList: names } : {}),
+  };
+}
+
+/**
+ * Single canonical pipeline feeding Library Stream, Home "Stream · Following" shelf,
+ * Home Following cards, and `/soundcloud`:
+ * 1. Merge activities across all loaded pages (`upload` always beats `repost`, keeping
+ *    non-self reposters in `byActors`/`byList`), deduping tracks/playlists with freshest metadata.
+ * 2. Exclude self-repost activities by user ID (and strip self from reposter lists) before
+ *    sort, count, filter, or slice.
+ * 3. Sort globally by exact release/publish timestamp DESC (`displayDate` > `releaseDate` >
+ *    `createdAt` > `activity.at`) with stable ID DESC tie-break — identical regardless of
+ *    fetch page boundaries.
+ * 4. Disjoint filter home: `uploads` = primary activity is `upload`; `reposts` = primary
+ *    activity is a non-self `repost`; `all` = union (`all === uploads + reposts`).
  */
 export function collectSoundCloudStream(
   pages: SoundCloudStreamFeedResult[],
   hidePreviews = useAddons.getState().hideSoundCloudPreviews,
+  options?: CollectSoundCloudStreamOptions,
 ): {
   tracks: SoundCloudTrack[];
   playlists: SoundCloudPlaylist[];
   trackActivity: Record<string, SoundCloudStreamActivity>;
   playlistActivity: Record<string, SoundCloudStreamActivity>;
 } {
+  const myUserId = options?.currentUserId ?? null;
+  const myUserName = options?.currentUserName ?? null;
+  const followedSet =
+    options?.followedUserIds != null ? new Set(options.followedUserIds) : null;
   const trackIdx = new Map<string, number>();
   const playlistIdx = new Map<string, number>();
   const trackActivity: Record<string, SoundCloudStreamActivity> = {};
   const playlistActivity: Record<string, SoundCloudStreamActivity> = {};
   const rawTracks: SoundCloudTrack[] = [];
-  const playlists: SoundCloudPlaylist[] = [];
+  const rawPlaylists: SoundCloudPlaylist[] = [];
 
   for (const page of pages) {
     const pageTrackAct = page.trackActivity ?? {};
     const pagePlaylistAct = page.playlistActivity ?? {};
     for (const [id, meta] of Object.entries(pageTrackAct)) {
-      trackActivity[id] = mergeSoundCloudStreamActivity(trackActivity[id], meta);
+      if (classifySoundCloudStreamItem(meta, myUserName, myUserId) === 'self-repost') continue;
+      const cleaned = sanitizeActivityForUser(meta, myUserName, myUserId);
+      trackActivity[id] = mergeSoundCloudStreamActivity(trackActivity[id], cleaned);
     }
     for (const [id, meta] of Object.entries(pagePlaylistAct)) {
-      playlistActivity[id] = mergeSoundCloudStreamActivity(playlistActivity[id], meta);
+      if (classifySoundCloudStreamItem(meta, myUserName, myUserId) === 'self-repost') continue;
+      const cleaned = sanitizeActivityForUser(meta, myUserName, myUserId);
+      playlistActivity[id] = mergeSoundCloudStreamActivity(playlistActivity[id], cleaned);
     }
-    const newPageTracks: SoundCloudTrack[] = [];
     for (const t of page.tracks) {
       const existing = trackIdx.get(t.id);
       if (existing !== undefined) {
         rawTracks[existing] = mergeSoundCloudTrack(rawTracks[existing]!, t);
         continue;
       }
-      trackIdx.set(t.id, rawTracks.length + newPageTracks.length);
-      newPageTracks.push(t);
+      trackIdx.set(t.id, rawTracks.length);
+      rawTracks.push(t);
     }
-    // Sort only the newly appended page slice by activity time so prior pages stay pinned in place.
-    newPageTracks.sort(
-      (a, b) =>
-        streamTrackActivityTimeMs(b, pageTrackAct[b.id] ?? trackActivity[b.id]) -
-        streamTrackActivityTimeMs(a, pageTrackAct[a.id] ?? trackActivity[a.id]),
-    );
-    for (let i = 0; i < newPageTracks.length; i++) {
-      trackIdx.set(newPageTracks[i]!.id, rawTracks.length + i);
-    }
-    rawTracks.push(...newPageTracks);
-
-    const newPagePlaylists: SoundCloudPlaylist[] = [];
     for (const pl of page.playlists) {
       const existing = playlistIdx.get(pl.id);
       if (existing !== undefined) {
-        playlists[existing] = mergeSoundCloudPlaylist(playlists[existing]!, pl);
+        rawPlaylists[existing] = mergeSoundCloudPlaylist(rawPlaylists[existing]!, pl);
         continue;
       }
-      playlistIdx.set(pl.id, playlists.length + newPagePlaylists.length);
-      newPagePlaylists.push(pl);
+      playlistIdx.set(pl.id, rawPlaylists.length);
+      rawPlaylists.push(pl);
     }
-    newPagePlaylists.sort(
-      (a, b) =>
-        streamPlaylistActivityTimeMs(b, pagePlaylistAct[b.id] ?? playlistActivity[b.id]) -
-        streamPlaylistActivityTimeMs(a, pagePlaylistAct[a.id] ?? playlistActivity[a.id]),
-    );
-    for (let i = 0; i < newPagePlaylists.length; i++) {
-      playlistIdx.set(newPagePlaylists[i]!.id, playlists.length + i);
-    }
-    playlists.push(...newPagePlaylists);
   }
 
-  const tracks = filterVisibleSoundCloudTracks(rawTracks, hidePreviews);
-  return { tracks, playlists, trackActivity, playlistActivity };
+  // Drop any item whose only activity was a self-repost (i.e. raw page had self-repost entry
+  // that was skipped above and no qualifying upload/other-repost exists).
+  const tracksWithoutSelf = rawTracks.filter((t) => {
+    const act = trackActivity[t.id];
+    if (act) return classifySoundCloudStreamItem(act, myUserName, myUserId) !== 'self-repost';
+    // Check if any raw page carried a self-repost for this id
+    const hadAnyActivity = pages.some((p) => Boolean(p.trackActivity?.[t.id]));
+    return !hadAnyActivity;
+  });
+  const playlistsWithoutSelf = rawPlaylists.filter((pl) => {
+    const act = playlistActivity[pl.id];
+    if (act) return classifySoundCloudStreamItem(act, myUserName, myUserId) !== 'self-repost';
+    const hadAnyActivity = pages.some((p) => Boolean(p.playlistActivity?.[pl.id]));
+    return !hadAnyActivity;
+  });
+
+  // Promote any item whose uploader is intrinsically followed BEFORE sort/filter/count
+  // so classification never flips as deeper upload pages arrive.
+  if (followedSet) {
+    for (const t of tracksWithoutSelf) {
+      const promoted = resolveIntrinsicStreamActivity(trackActivity[t.id], t.artistId, followedSet);
+      if (promoted) trackActivity[t.id] = promoted;
+    }
+    for (const pl of playlistsWithoutSelf) {
+      const promoted = resolveIntrinsicStreamActivity(playlistActivity[pl.id], pl.ownerId, followedSet);
+      if (promoted) playlistActivity[pl.id] = promoted;
+    }
+  }
+
+  // Global canonical sort: exact release/publish timestamp DESC, then stable ID DESC tie-break.
+  tracksWithoutSelf.sort((a, b) => {
+    const diff =
+      streamTrackReleaseTimeMs(b, trackActivity[b.id]) -
+      streamTrackReleaseTimeMs(a, trackActivity[a.id]);
+    return diff !== 0 ? diff : compareSoundCloudIdsDesc(a.id, b.id);
+  });
+  playlistsWithoutSelf.sort((a, b) => {
+    const diff =
+      streamPlaylistReleaseTimeMs(b, playlistActivity[b.id]) -
+      streamPlaylistReleaseTimeMs(a, playlistActivity[a.id]);
+    return diff !== 0 ? diff : compareSoundCloudIdsDesc(a.id, b.id);
+  });
+
+  const tracks = filterVisibleSoundCloudTracks(tracksWithoutSelf, hidePreviews);
+  return { tracks, playlists: playlistsWithoutSelf, trackActivity, playlistActivity };
 }
 
 export function soundCloudPlaylistToMusicItem(playlist: SoundCloudPlaylist): MusicItem {
@@ -821,7 +991,7 @@ export async function fetchSoundCloudHistory(limit = 50): Promise<SoundCloudTrac
 }
 
 export async function recordSoundCloudPlay(trackId: string, contextUrn?: string | null): Promise<{ ok: boolean }> {
-  return bridge().call('soundcloud.recordPlay', { trackId, contextUrn }, { timeoutMs: 15_000 });
+  return bridge().call('soundcloud.recordPlay', { trackId, contextUrn }, { timeoutMs: SOUNDCLOUD_TELEMETRY_TIMEOUT_MS });
 }
 
 export async function fetchSoundCloudReposts(
@@ -892,27 +1062,27 @@ export async function postSoundCloudComment(
   body: string,
   timestampMs?: number | null,
 ): Promise<SoundCloudComment> {
-  return bridge().call('soundcloud.postComment', { trackId, body, timestampMs }, { timeoutMs: 20_000 });
+  return bridge().call('soundcloud.postComment', { trackId, body, timestampMs }, { timeoutMs: SOUNDCLOUD_WRITE_TIMEOUT_MS });
 }
 
 export async function setSoundCloudTrackLike(trackId: string, liked: boolean): Promise<{ ok: boolean }> {
-  return bridge().call('soundcloud.setTrackLike', { trackId, liked }, { timeoutMs: 30_000 });
+  return bridge().call('soundcloud.setTrackLike', { trackId, liked }, { timeoutMs: SOUNDCLOUD_WRITE_TIMEOUT_MS });
 }
 
 export async function setSoundCloudTrackRepost(trackId: string, reposted: boolean): Promise<{ ok: boolean }> {
-  return bridge().call('soundcloud.setTrackRepost', { trackId, reposted }, { timeoutMs: 30_000 });
+  return bridge().call('soundcloud.setTrackRepost', { trackId, reposted }, { timeoutMs: SOUNDCLOUD_WRITE_TIMEOUT_MS });
 }
 
 export async function setSoundCloudPlaylistLike(playlistId: string, liked: boolean): Promise<{ ok: boolean }> {
-  return bridge().call('soundcloud.setPlaylistLike', { playlistId, liked }, { timeoutMs: 30_000 });
+  return bridge().call('soundcloud.setPlaylistLike', { playlistId, liked }, { timeoutMs: SOUNDCLOUD_WRITE_TIMEOUT_MS });
 }
 
 export async function setSoundCloudPlaylistRepost(playlistId: string, reposted: boolean): Promise<{ ok: boolean }> {
-  return bridge().call('soundcloud.setPlaylistRepost', { playlistId, reposted }, { timeoutMs: 30_000 });
+  return bridge().call('soundcloud.setPlaylistRepost', { playlistId, reposted }, { timeoutMs: SOUNDCLOUD_WRITE_TIMEOUT_MS });
 }
 
 export async function setSoundCloudFollow(userId: string, following: boolean): Promise<{ ok: boolean }> {
-  return bridge().call('soundcloud.setFollow', { userId, following }, { timeoutMs: 30_000 });
+  return bridge().call('soundcloud.setFollow', { userId, following }, { timeoutMs: SOUNDCLOUD_WRITE_TIMEOUT_MS });
 }
 
 export async function createSoundCloudPlaylist(
@@ -920,7 +1090,7 @@ export async function createSoundCloudPlaylist(
   sharing: 'public' | 'private' = 'public',
   trackIds: string[] = [],
 ): Promise<SoundCloudPlaylist> {
-  const res = await bridge().call('soundcloud.createPlaylist', { title, sharing, trackIds }, { timeoutMs: 25_000 });
+  const res = await bridge().call('soundcloud.createPlaylist', { title, sharing, trackIds }, { timeoutMs: SOUNDCLOUD_WRITE_TIMEOUT_MS });
   rememberSoundCloudPlaylist(res);
   res.tracks?.forEach(rememberSoundCloudTrack);
   return res;
@@ -930,7 +1100,12 @@ export async function updateSoundCloudPlaylistTracks(
   playlistId: string,
   opts: { trackIds?: string[]; addTrackIds?: string[]; removeTrackId?: string },
 ): Promise<SoundCloudPlaylist> {
-  const res = await bridge().call('soundcloud.updatePlaylistTracks', { playlistId, ...opts }, { timeoutMs: 30_000 });
+  // Pre-flight GET (up to 20 s) + serialized PUT (up to 45 s bridge budget) = 65 s worst case.
+  const res = await bridge().call(
+    'soundcloud.updatePlaylistTracks',
+    { playlistId, ...opts },
+    { timeoutMs: SOUNDCLOUD_WRITE_TIMEOUT_MS + 25_000 },
+  );
   rememberSoundCloudPlaylist(res);
   res.tracks?.forEach(rememberSoundCloudTrack);
   return res;
@@ -942,11 +1117,11 @@ export async function renameSoundCloudPlaylist(
   description?: string,
   sharing?: 'public' | 'private',
 ): Promise<SoundCloudPlaylist> {
-  const res = await bridge().call('soundcloud.renamePlaylist', { playlistId, title, description, sharing }, { timeoutMs: 20_000 });
+  const res = await bridge().call('soundcloud.renamePlaylist', { playlistId, title, description, sharing }, { timeoutMs: SOUNDCLOUD_WRITE_TIMEOUT_MS });
   rememberSoundCloudPlaylist(res);
   return res;
 }
 
 export async function deleteSoundCloudPlaylist(playlistId: string): Promise<{ ok: boolean }> {
-  return bridge().call('soundcloud.deletePlaylist', { playlistId }, { timeoutMs: 20_000 });
+  return bridge().call('soundcloud.deletePlaylist', { playlistId }, { timeoutMs: SOUNDCLOUD_WRITE_TIMEOUT_MS });
 }

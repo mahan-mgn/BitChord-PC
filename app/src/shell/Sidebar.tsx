@@ -484,7 +484,7 @@ export function Sidebar() {
               <NavList items={DOWNLOADS_ONLY} onNavigate={close} />
             </>
           )}
-          {spotifySignedIn && <SpotifyNav onNavigate={close} />}
+          {catalog !== 'soundcloud' && spotifySignedIn && <SpotifyNav onNavigate={close} />}
           {catalog !== 'soundcloud' && soundCloudAvailable && soundCloudEnabled && <SoundCloudNav onNavigate={close} />}
         </div>
         <div className="relative z-1 flex flex-col gap-2 px-3 pt-2.5 pb-4">

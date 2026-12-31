@@ -1657,7 +1657,7 @@ describe('extension/lib/soundcloud', () => {
     expect(feed.tracks).toHaveLength(1);
     expect(feed.tracks[0]?.playbackCount).toBe(250);
     expect(feed.tracks[0]?.artworkUrl).toBe('https://i1.sndcdn.com/artworks-4001-t500x500.jpg');
-    expect(feed.trackActivity?.['4001']?.byActors).toEqual([{ id: '10', name: 'OldName' }]);
+    expect(feed.trackActivity?.['4001']?.byActors).toEqual([{ id: '10', name: 'NewName' }]);
     expect(feed.trackActivity?.['4001']?.by).toBe('NewName');
     expect(feed.trackActivity?.['4001']?.at).toBe('2026-12-29T12:00:00Z');
   });

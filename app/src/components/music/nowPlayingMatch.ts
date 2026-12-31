@@ -25,6 +25,17 @@ export function normalizeListId(id: string | null | undefined): string {
   return id.startsWith('VL') ? id.slice(2) : id;
 }
 
+/** Whether two queue sources refer to the exact same surface/collection. */
+export function isSameQueueSource(
+  a: QueueSource | null | undefined,
+  b: QueueSource | null | undefined,
+): boolean {
+  if (!a || !b) return false;
+  if (a.type !== b.type) return false;
+  if (a.id || b.id) return normalizeListId(a.id) === normalizeListId(b.id);
+  return a.title === b.title;
+}
+
 /** Whether [activeSource] matches a playlist, Spotify playlist, album, or library collection. */
 export function isQueueSourceCurrent(
   activeSource: QueueSource | null | undefined,

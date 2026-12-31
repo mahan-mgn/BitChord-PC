@@ -1,4 +1,5 @@
-import { useState, type CSSProperties } from 'react';
+import { Disc3 } from 'lucide-react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { sizedArtwork, soundCloudArtworkFallback } from '@/lib/artwork';
 
 interface ArtworkProps {
@@ -33,24 +34,43 @@ function markArtworkLoaded(url: string) {
  * treatment (report §1).
  */
 export function Artwork({ src, displayWidth, aspect = 1, radius, className, imgClassName, eager }: ArtworkProps) {
-  // googleusercontent answers bursts with 429 (lib/artwork.ts). A failed load
-  // is retried once after a pause, then falls back to YouTube's own URL.
+  // googleusercontent answers bursts with 429 (lib/artwork.ts), and SoundCloud's
+  // CDN can transiently close connections under load. Walk distinct URL variants
+  // plus one delayed retry of the primary URL, then show a subtle placeholder icon.
   const [attempt, setAttempt] = useState(0);
+  const retryTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setAttempt(0);
+    return () => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+  }, [src]);
+
   const sized = src ? sizedArtwork(src, displayWidth, aspect) : null;
   const scFallback = sized ? soundCloudArtworkFallback(sized) : null;
-  const url =
-    attempt === 0
-      ? sized
-      : attempt === 1
-        ? (scFallback ?? (sized !== src ? src : sized))
-        : (src && src !== scFallback ? src : null);
+  const baseCandidates = [sized, scFallback, src].filter(
+    (u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx,
+  );
+  // Append one extra retry of the preferred URL so transient ERR_CONNECTION_CLOSED recovers.
+  const candidates = sized ? [...baseCandidates, sized] : baseCandidates;
+  const url = candidates[attempt] ?? null;
   const alreadyLoaded = Boolean(url && loadedArtworkUrls.has(url));
   const isScDefaultAvatar = Boolean(url && /sndcdn\.com\/images\/default_avatar/i.test(url));
+  const iconSize = displayWidth <= 48 ? 16 : displayWidth <= 96 ? 22 : 30;
   return (
     <div
       className={className ? `${frame} ${className}` : frame}
       style={{ ...(aspect !== undefined ? { aspectRatio: String(aspect) } : {}), borderRadius: radius }}
     >
+      {!url && (
+        <div className="absolute inset-0 grid place-items-center text-tertiary/55" aria-hidden="true">
+          <Disc3 size={iconSize} strokeWidth={1.6} />
+        </div>
+      )}
       {url && (
         <img
           key={`${url}#${attempt}`}
@@ -77,11 +97,20 @@ export function Artwork({ src, displayWidth, aspect = 1, radius, className, imgC
             markArtworkLoaded(url);
           }}
           onError={() => {
-            if (attempt === 0) {
-              if (scFallback) setAttempt(1);
-              else setTimeout(() => setAttempt(1), 1500);
-            } else if (attempt === 1 && url !== src) {
-              setAttempt(2);
+            const next = attempt + 1;
+            if (next >= candidates.length) {
+              setAttempt(candidates.length);
+              return;
+            }
+            const nextIsRetry = next >= baseCandidates.length;
+            if (nextIsRetry || (!scFallback && attempt === 0)) {
+              if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+              retryTimerRef.current = window.setTimeout(() => {
+                retryTimerRef.current = null;
+                setAttempt(next);
+              }, 1200);
+            } else {
+              setAttempt(next);
             }
           }}
         />

@@ -11,8 +11,21 @@ const SOUNDCLOUD_COOKIE_URLS = [
 const CHALLENGE_HOST_RE = /(captcha-delivery\.com|datadome\.co)/i;
 const SIGNIN_PATH_RE = /^\/(signin|login|oauth2\/authorize)(\/|$)/i;
 const ALLOWED_API_HOST = 'api-v2.soundcloud.com';
-const PAGE_READY_TIMEOUT_MS = 20_000;
-const REQUEST_TIMEOUT_MS = 20_000;
+/**
+ * Timeout contract (paired with `SOUNDCLOUD_WRITE_TIMEOUT_MS` in `app/src/data/soundcloud/api.ts`):
+ * - Every serialized write receives a wall-clock budget (`request.timeoutMs ?? DEFAULT_WRITE_BUDGET_MS`,
+ *   default 45 s) measured from enqueue time.
+ * - Before opening/waiting on the hidden window AND before calling `executeJavaScript`, we check the
+ *   remaining budget; if expired, we return `{ status: 0, body: '', abortedBeforeSend: true }` so the
+ *   extension neither executes the stale write nor falls back to direct `fetch()` — guaranteeing any
+ *   UI rollback is honest and never races a late write.
+ * - `REQUEST_TIMEOUT_MS` (15 s) + `PAGE_READY_TIMEOUT_MS` (12 s) + `EXECUTOR_OUTER_GRACE_MS` (2 s)
+ *   = 29 s worst case per uncontended write, comfortably inside the 45 s bridge budget and 60 s client timeout.
+ */
+export const PAGE_READY_TIMEOUT_MS = 12_000;
+export const REQUEST_TIMEOUT_MS = 15_000;
+export const EXECUTOR_OUTER_GRACE_MS = 2_000;
+export const DEFAULT_WRITE_BUDGET_MS = 45_000;
 const IDLE_DISPOSE_MS = 90_000;
 
 const FORBIDDEN_FETCH_HEADERS = new Set([
@@ -279,15 +292,28 @@ export const refreshSoundCloudSession: SessionRefresher = (staleToken) => {
 };
 
 export const executeSoundCloudWebRequest: WebRequestExecutor = (request) => {
+  const enqueuedAt = Date.now();
+  const budgetMs =
+    typeof request.timeoutMs === 'number' && Number.isFinite(request.timeoutMs) && request.timeoutMs > 0
+      ? request.timeoutMs
+      : DEFAULT_WRITE_BUDGET_MS;
+  const remainingBudget = () => budgetMs - (Date.now() - enqueuedAt);
+
   const run = async (): Promise<WebRequestResponse | null> => {
     if (!isAllowedApiUrl(request.url)) {
       return { status: 0, body: '', notSent: true };
+    }
+    if (remainingBudget() <= 0) {
+      return { status: 0, body: '', abortedBeforeSend: true };
     }
 
     clearIdleTimer();
     try {
       const ready = await ensureReady();
       const win = bridgeWin;
+      if (remainingBudget() <= 0) {
+        return { status: 0, body: '', abortedBeforeSend: true };
+      }
       if (!ready || !win || win.isDestroyed()) {
         return { status: 0, body: '', notSent: true };
       }
@@ -299,6 +325,7 @@ export const executeSoundCloudWebRequest: WebRequestExecutor = (request) => {
         }
       }
 
+      const fetchTimeoutMs = Math.max(1_000, Math.min(REQUEST_TIMEOUT_MS, remainingBudget()));
       const payload = JSON.stringify({
         url: request.url,
         method: request.method,
@@ -309,7 +336,7 @@ export const executeSoundCloudWebRequest: WebRequestExecutor = (request) => {
       const script = `(async () => {
         const req = ${payload};
         const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), ${REQUEST_TIMEOUT_MS});
+        const t = setTimeout(() => ctrl.abort(), ${fetchTimeoutMs});
         try {
           const init = {
             method: req.method,
@@ -332,7 +359,7 @@ export const executeSoundCloudWebRequest: WebRequestExecutor = (request) => {
 
       const result = (await Promise.race([
         win.webContents.executeJavaScript(script, true),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), REQUEST_TIMEOUT_MS + 2_000)),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), fetchTimeoutMs + EXECUTOR_OUTER_GRACE_MS)),
       ])) as WebRequestResponse | null;
 
       await session.defaultSession.cookies.flushStore().catch(() => undefined);

@@ -132,6 +132,7 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
   const track = useMemo(() => soundCloudTrackToTrack(scTrack), [scTrack]);
   const key = soundCloudTrackKey(scTrack.id);
   const isPlayingCurrent = nowPlaying?.videoId === key;
+  const libraryKnown = Boolean(libraryState.data) && !libraryState.isError;
   const liked = (libraryState.data?.likedTrackIds ?? []).includes(scTrack.id);
   const reposted = (libraryState.data?.repostedTrackIds ?? []).includes(scTrack.id);
   const following = Boolean(scTrack.artistId && (libraryState.data?.followingIds ?? []).includes(scTrack.artistId));
@@ -316,8 +317,9 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                 {scSignedIn && (
                 <button
                   type="button"
+                  disabled={!libraryKnown}
                   aria-pressed={liked}
-                  aria-label={liked ? 'Unlike track' : 'Like track'}
+                  aria-label={libraryKnown ? (liked ? 'Unlike track' : 'Like track') : 'Like track (loading)'}
                   onClick={() =>
                     setLike.mutate(
                       { trackId: scTrack.id, liked: !liked },
@@ -329,8 +331,8 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                   }
                   className={
                     liked
-                      ? 'grid size-9 place-items-center rounded-full border-[0.75px] border-[#ff5500]/50 bg-[#ff5500]/22 text-[#ff6d26] transition-colors enabled:hover:bg-[#ff5500]/30'
-                      : detailButton.circle
+                      ? 'grid size-9 place-items-center rounded-full border-[0.75px] border-[#ff5500]/50 bg-[#ff5500]/22 text-[#ff6d26] transition-colors enabled:hover:bg-[#ff5500]/30 disabled:opacity-50'
+                      : `${detailButton.circle} disabled:opacity-50`
                   }
                 >
                   <Heart size={17} fill={liked ? 'currentColor' : 'none'} />
@@ -340,8 +342,9 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                 {scSignedIn && (
                 <button
                   type="button"
+                  disabled={!libraryKnown}
                   aria-pressed={reposted}
-                  aria-label={reposted ? 'Remove repost' : 'Repost track'}
+                  aria-label={libraryKnown ? (reposted ? 'Remove repost' : 'Repost track') : 'Repost track (loading)'}
                   onClick={() =>
                     setRepost.mutate(
                       { trackId: scTrack.id, reposted: !reposted },
@@ -353,8 +356,8 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                   }
                   className={
                     reposted
-                      ? 'grid size-9 place-items-center rounded-full border-[0.75px] border-[#ff5500]/50 bg-[#ff5500]/22 text-[#ff6d26] transition-colors enabled:hover:bg-[#ff5500]/30'
-                      : detailButton.circle
+                      ? 'grid size-9 place-items-center rounded-full border-[0.75px] border-[#ff5500]/50 bg-[#ff5500]/22 text-[#ff6d26] transition-colors enabled:hover:bg-[#ff5500]/30 disabled:opacity-50'
+                      : `${detailButton.circle} disabled:opacity-50`
                   }
                 >
                   <Repeat2 size={18} />
@@ -435,6 +438,7 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
             {scSignedIn && !isOwnArtist && (
               <button
                 type="button"
+                disabled={!libraryKnown}
                 aria-pressed={following}
                 onClick={() =>
                   setFollow.mutate(
@@ -445,14 +449,14 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                     },
                   )
                 }
-                className={`inline-flex items-center gap-1.5 rounded-pill px-4 py-1.5 type-callout font-semibold transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-pill px-4 py-1.5 type-callout font-semibold transition-colors disabled:opacity-50 ${
                   following
-                    ? 'border border-divider bg-quaternary text-primary hover:bg-tertiary/30'
-                    : 'bg-[#ff5500] text-white hover:brightness-110'
+                    ? 'border border-divider bg-quaternary text-primary enabled:hover:bg-tertiary/30'
+                    : 'bg-[#ff5500] text-white enabled:hover:brightness-110'
                 }`}
               >
                 {following ? <Check size={14} strokeWidth={2.4} /> : <Plus size={14} strokeWidth={2.4} />}
-                <span>{following ? 'Following' : 'Follow'}</span>
+                <span>{libraryKnown ? (following ? 'Following' : 'Follow') : 'Follow…'}</span>
               </button>
             )}
           </section>

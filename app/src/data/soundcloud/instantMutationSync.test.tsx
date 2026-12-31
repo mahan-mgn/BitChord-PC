@@ -478,7 +478,7 @@ describe('Instant SoundCloud mutation sync', () => {
     expect(queryClient.getQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(OWNED_PL.id))?.title).toBe('Renamed Mix');
   });
 
-  it('Repost/unrepost track & playlist: updates streamFeed/streamFeedInfinite, reposts, counts, and resists stale refetch', async () => {
+  it('Repost/unrepost track & playlist: updates reposts & counts instantly, resists stale refetch, and never inserts self-reposts into Stream', async () => {
     const repostTrackDef = createDeferred<{ ok: boolean }>();
     const repostPlDef = createDeferred<{ ok: boolean }>();
     mockCall.mockImplementation(async (method: string) => {
@@ -503,14 +503,13 @@ describe('Instant SoundCloud mutation sync', () => {
       p2 = plRepost.result.current.mutateAsync({ playlistId: ALBUM_1.id, reposted: true });
     });
 
-    // BEFORE network resolves: streamFeed + streamFeedInfinite updated immediately!
+    // BEFORE network resolves: Stream does NOT insert self-reposts!
     const stream = queryClient.getQueryData<SoundCloudStreamFeedResult>(soundCloudKeys.streamFeed)!;
-    expect(stream.tracks.map((t) => t.id)).toEqual([TRACK_B.id, TRACK_A.id]);
-    expect(stream.trackActivity?.[TRACK_B.id]?.kind).toBe('repost');
-    expect(stream.playlists.map((p) => p.id)).toEqual([ALBUM_1.id, OWNED_PL.id]);
+    expect(stream.tracks.map((t) => t.id)).toEqual([TRACK_A.id]);
+    expect(stream.playlists.map((p) => p.id)).toEqual([OWNED_PL.id]);
     expect(
       queryClient.getQueryData<InfiniteData<SoundCloudStreamFeedResult>>(soundCloudKeys.streamFeedInfinite(35))?.pages[0]?.tracks.map((t) => t.id),
-    ).toEqual([TRACK_B.id, TRACK_A.id]);
+    ).toEqual([TRACK_A.id]);
     // Embedded repostsCount incremented across search, charts, related, trackDetails!
     expect(queryClient.getQueryData<SoundCloudSearchResults>(soundCloudKeys.search('alpha', 'all', 0))?.tracks.find((t) => t.id === TRACK_B.id)?.repostsCount).toBe(2);
     expect(queryClient.getQueryData<SoundCloudChartsResult>(soundCloudKeys.charts('top', 'soundcloud:genres:all-music', 30))?.tracks.find((t) => t.id === TRACK_B.id)?.repostsCount).toBe(2);
@@ -523,16 +522,15 @@ describe('Instant SoundCloud mutation sync', () => {
       await Promise.all([p1, p2]);
     });
 
-    // Stale streamFeed & reposts refetches preserve the reposts!
+    // Stale streamFeed stays free of self-reposts while Library > Reposts preserves them!
     const staleStream = await fetchSoundCloudStreamFeed(35, null);
-    expect(staleStream.tracks.map((t) => t.id)).toContain(TRACK_B.id);
-    expect(staleStream.playlists.map((p) => p.id)).toContain(ALBUM_1.id);
+    expect(staleStream.tracks.map((t) => t.id)).not.toContain(TRACK_B.id);
+    expect(staleStream.playlists.map((p) => p.id)).not.toContain(ALBUM_1.id);
     const staleReposts = await fetchSoundCloudReposts(35, null);
     expect(staleReposts.tracks.map((t) => t.id)).toContain(TRACK_B.id);
     expect(staleReposts.playlists.map((p) => p.id)).toContain(ALBUM_1.id);
 
-    // Unrepost Track A (upload with self actor) keeps Track A in stream (de-badged) instead of removing!
-    // Unrepost Track B (self-only repost) removes Track B from stream!
+    // Unrepost Track A (upload) keeps Track A in stream instead of removing!
     mockCall.mockResolvedValue({ ok: true });
     await act(async () => {
       await trackRepost.result.current.mutateAsync({ trackId: TRACK_A.id, reposted: false });
@@ -540,7 +538,7 @@ describe('Instant SoundCloud mutation sync', () => {
     });
     const afterUnrepost = queryClient.getQueryData<SoundCloudStreamFeedResult>(soundCloudKeys.streamFeed)!;
     expect(afterUnrepost.tracks.map((t) => t.id)).toEqual([TRACK_A.id]);
-    expect(afterUnrepost.trackActivity?.[TRACK_A.id]?.byActors).toEqual([]);
+    expect(afterUnrepost.trackActivity?.[TRACK_A.id]?.byActors ?? []).toEqual([]);
   });
 
   it('Like/unlike track: puts newly liked at top even with cold trackMetaCache, patches embedded counts across all lists, resists stale refetch', async () => {

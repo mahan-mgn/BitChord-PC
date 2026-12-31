@@ -17,7 +17,7 @@ import { Artwork } from './Artwork';
 import { ExplicitBadge, PreviewBadge } from './ExplicitBadge';
 import { albumHref, artistHref, formatDuration } from './links';
 import { playList, playTrack, prepareTrack, type ListContext } from './play';
-import { isTrackRowCurrent } from './nowPlayingMatch';
+import { isSameQueueSource, isTrackRowCurrent } from './nowPlayingMatch';
 import { PlayingIndicator } from './PlayingIndicator';
 import { TrackMenu } from './TrackMenu';
 
@@ -120,6 +120,7 @@ interface RowProps {
   source?: ListContext['source'];
   onPlayRow: () => void;
   scSignedIn?: boolean;
+  scLibraryKnown?: boolean;
   scLiked?: boolean;
   scReposted?: boolean;
   onToggleScLike?: (trackId: string, liked: boolean) => void;
@@ -139,6 +140,7 @@ function Row({
   source,
   onPlayRow,
   scSignedIn,
+  scLibraryKnown = true,
   scLiked,
   scReposted,
   onToggleScLike,
@@ -146,7 +148,11 @@ function Row({
   rowNote,
   titleHref,
 }: RowProps) {
+  const sameSource = usePlayer((s) =>
+    source ? isSameQueueSource(s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null, source) : true,
+  );
   const current = usePlayer((s) =>
+    sameSource &&
     isTrackRowCurrent(s.nowPlaying, s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null, track, {
       source,
       fallbackArtists,
@@ -277,14 +283,15 @@ function Row({
           >
             <button
               type="button"
+              disabled={!scLibraryKnown}
               aria-label={scLiked ? `Unlike ${track.title}` : `Like ${track.title}`}
               aria-pressed={scLiked}
-              title={scLiked ? 'Liked on SoundCloud' : 'Like on SoundCloud'}
+              title={!scLibraryKnown ? 'Loading SoundCloud likes…' : scLiked ? 'Liked on SoundCloud' : 'Like on SoundCloud'}
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleScLike?.(scId, !scLiked);
               }}
-              className={`grid size-7 shrink-0 place-items-center rounded-full transition-opacity hover:bg-quinary ${
+              className={`grid size-7 shrink-0 place-items-center rounded-full transition-opacity hover:bg-quinary disabled:cursor-default disabled:opacity-35 ${
                 scLiked
                   ? 'opacity-100 text-[#ff5500]'
                   : 'opacity-70 sm:opacity-0 text-secondary hover:text-primary sm:group-hover/row:opacity-100 sm:group-focus-within/row:opacity-100'
@@ -294,14 +301,15 @@ function Row({
             </button>
             <button
               type="button"
+              disabled={!scLibraryKnown}
               aria-label={scReposted ? `Unrepost ${track.title}` : `Repost ${track.title}`}
               aria-pressed={scReposted}
-              title={scReposted ? 'Reposted on SoundCloud' : 'Repost on SoundCloud'}
+              title={!scLibraryKnown ? 'Loading SoundCloud reposts…' : scReposted ? 'Reposted on SoundCloud' : 'Repost on SoundCloud'}
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleScRepost?.(scId, !scReposted);
               }}
-              className={`grid size-7 shrink-0 place-items-center rounded-full transition-opacity hover:bg-quinary ${
+              className={`grid size-7 shrink-0 place-items-center rounded-full transition-opacity hover:bg-quinary disabled:cursor-default disabled:opacity-35 ${
                 scReposted
                   ? 'opacity-100 text-[#ff5500]'
                   : 'opacity-70 sm:opacity-0 text-secondary hover:text-primary sm:group-hover/row:opacity-100 sm:group-focus-within/row:opacity-100'
@@ -357,11 +365,13 @@ function Header({ showAlbum }: { showAlbum: boolean }) {
 export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, onNearEnd, source, onPlayTrack, rowNote, titleHref }: TrackListProps) {
   const scSignedIn = useSoundCloudSignedIn();
   const scLibrary = useSoundCloudLibraryState();
+  const scLibraryKnown = Boolean(scLibrary.data) && !scLibrary.isError;
   const setScLike = useSetSoundCloudTrackLike();
   const setScRepost = useSetSoundCloudTrackRepost();
   const scLikedSet = useMemo(() => new Set(scLibrary.data?.likedTrackIds ?? []), [scLibrary.data?.likedTrackIds]);
   const scRepostedSet = useMemo(() => new Set(scLibrary.data?.repostedTrackIds ?? []), [scLibrary.data?.repostedTrackIds]);
   const handleToggleScLike = (trackId: string, liked: boolean) => {
+    if (!scLibraryKnown) return;
     setScLike.mutate(
       { trackId, liked },
       {
@@ -373,6 +383,7 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
     );
   };
   const handleToggleScRepost = (trackId: string, reposted: boolean) => {
+    if (!scLibraryKnown) return;
     setScRepost.mutate(
       { trackId, reposted },
       {
@@ -479,6 +490,7 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
                     source={source}
                     onPlayRow={() => playRow(item.index)}
                     scSignedIn={scSignedIn}
+                    scLibraryKnown={scLibraryKnown}
                     scLiked={scId ? scLikedSet.has(scId) : false}
                     scReposted={scId ? scRepostedSet.has(scId) : false}
                     onToggleScLike={handleToggleScLike}
@@ -505,6 +517,7 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
                 source={source}
                 onPlayRow={() => playRow(i)}
                 scSignedIn={scSignedIn}
+                scLibraryKnown={scLibraryKnown}
                 scLiked={scId ? scLikedSet.has(scId) : false}
                 scReposted={scId ? scRepostedSet.has(scId) : false}
                 onToggleScLike={handleToggleScLike}

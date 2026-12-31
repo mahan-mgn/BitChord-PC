@@ -125,7 +125,7 @@ interface PlayerState extends Settings {
   /** Extends an active playlist/collection queue with newly fetched pages without interrupting playback. */
   appendContextTracks: (tracks: Track[], source: QueueSource) => void;
   /** Plays one song on its own (search, home); AutoPlay carries on after it. */
-  playTrack: (track: Track, source: QueueSource) => void;
+  playTrack: (track: Track, source: QueueSource, options?: { startSec?: number | null }) => void;
   /**
    * "Start radio": the song's station (YouTube Music's RDAMVM mix). A song
    * already playing keeps playing and its station replaces what's after it.
@@ -951,14 +951,16 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     }
   },
 
-  playTrack(track, source) {
+  playTrack(track, source, options) {
     if (remoteHooks?.playTracks([track], 0)) return;
     radioRestore = null;
     radioToken++;
     const { queue, index } = get();
     canonical = null;
     set({ queue: buildOneOffQueue(queue, index, track, source), radioActive: false });
-    void startAt(0);
+    const rawStart = options?.startSec;
+    const startSec = typeof rawStart === 'number' && Number.isFinite(rawStart) && rawStart > 0 ? rawStart : undefined;
+    void startAt(0, startSec !== undefined ? { startSec } : undefined);
     intent();
   },
 
@@ -966,6 +968,11 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     const isSc = isSoundCloudKey(track.videoId);
     const scId = soundCloudTrackIdOf(track.videoId);
     const activeRemote = remote();
+    if (activeRemote && isSc) {
+      // Connect remotes don't support SoundCloud radio yet; avoid mutating desktop queue or radioActive.
+      toast('Radio for SoundCloud tracks isn’t supported on a remote device yet');
+      return;
+    }
     if (activeRemote && !isSc) {
       const { fetchRadio } = await import('@/data/music/api');
       const { candidates, seedIsVideo } = await fetchRadio(track.videoId).catch(() => ({ candidates: [], seedIsVideo: false }));
@@ -1127,7 +1134,8 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     set((s) => ({ nextPulse: s.nextPulse + 1 }));
     const r = remote();
     if (r) return r.next();
-    const shouldPlay = get().status === 'playing' || get().status === 'buffering';
+    const status = get().status;
+    const shouldPlay = status === 'playing' || status === 'buffering' || status === 'loading';
     void advance(false, shouldPlay).then(intent);
   },
 
@@ -1138,7 +1146,8 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     const { index, queue, repeat } = get();
     const sec = getPlayhead()?.sec ?? getAudio()?.currentTime ?? 0;
     if (sec > BACK_RESTARTS_AFTER_SEC) return get().seek(0);
-    const shouldPlay = get().status === 'playing' || get().status === 'buffering';
+    const status = get().status;
+    const shouldPlay = status === 'playing' || status === 'buffering' || status === 'loading';
     if (index > 0) void startAt(index - 1, { autoplay: shouldPlay });
     else if (repeat === 'all' && queue.length > 1) void startAt(queue.length - 1, { autoplay: shouldPlay });
     else return get().seek(0);

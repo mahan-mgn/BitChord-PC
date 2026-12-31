@@ -228,6 +228,8 @@ export interface SoundCloudPlaylist {
   likesCount?: number | null;
   repostsCount?: number | null;
   releaseDate?: string | null;
+  displayDate?: string | null;
+  createdAt?: string | null;
   setType?: string | null;
   nextHref?: string | null;
 }

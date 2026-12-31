@@ -1,5 +1,5 @@
 import type { SoundCloudPlaylist, SoundCloudStreamActivity, SoundCloudTrack } from '@bitchord/shared/bridge';
-import { BadgeCheck, Disc3, Heart, Pause, RefreshCw, Repeat2, Shuffle } from 'lucide-react';
+import { Disc3, Heart, Pause, RefreshCw, Repeat2, Shuffle } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { useAddons } from '@/addons/store';
@@ -8,14 +8,16 @@ import { PlayIcon } from '@/components/icons/Transport';
 import { detailButton } from '@/components/music/DetailHeader';
 import { ExplicitBadge, PreviewBadge } from '@/components/music/ExplicitBadge';
 import { formatDuration } from '@/components/music/links';
-import { isQueueSourceCurrent, isTrackRowCurrent } from '@/components/music/nowPlayingMatch';
+import { isQueueSourceCurrent, isSameQueueSource, isTrackRowCurrent } from '@/components/music/nowPlayingMatch';
 import { playList, shuffleList } from '@/components/music/play';
 import {
-  formatStreamAbsoluteDate,
   formatStreamAge,
+  formatStreamDateTooltip,
+  formatStreamRepostAgeDiff,
   parseStreamFilter,
   ReposterAttribution,
   SafeSoundCloudImage,
+  scanLoadMoreStream,
   StreamFilterNav,
   StreamInlineAlert,
   streamPlaylistBadge,
@@ -32,8 +34,11 @@ import {
   SOUNDCLOUD_STREAM_SOURCE,
   soundCloudTrackKey,
   soundCloudTrackToTrack,
+  STREAM_NEW_WINDOW_MS,
   streamPlaylistActivityTimeMs,
+  streamPlaylistReleaseTimeMs,
   streamTrackActivityTimeMs,
+  streamTrackReleaseTimeMs,
 } from '@/data/soundcloud/api';
 import {
   useInfiniteSoundCloudStreamFeed,
@@ -53,6 +58,57 @@ function artistInitial(name: string): string {
   return ch ? ch.toUpperCase() : '?';
 }
 
+/** SoundCloud-style scalloped blue verified badge. */
+function SoundCloudVerifiedBadge({ className = '' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="17"
+      height="17"
+      role="img"
+      aria-label="Verified artist"
+      className={`shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)] ${className}`}
+    >
+      <path
+        fill="#5393ff"
+        d="M12 1.8c1.1 0 2.08.66 2.52 1.66a2.76 2.76 0 0 0 3.04 1.26 2.76 2.76 0 0 1 3.36 1.94 2.76 2.76 0 0 0 1.26 3.04 2.76 2.76 0 0 1 0 4.6 2.76 2.76 0 0 0-1.26 3.04 2.76 2.76 0 0 1-3.36 1.94 2.76 2.76 0 0 0-3.04 1.26 2.76 2.76 0 0 1-5.04 0 2.76 2.76 0 0 0-3.04-1.26 2.76 2.76 0 0 1-3.36-1.94 2.76 2.76 0 0 0-1.26-3.04 2.76 2.76 0 0 1 0-4.6 2.76 2.76 0 0 0 1.26-3.04 2.76 2.76 0 0 1 3.36-1.94 2.76 2.76 0 0 0 3.04-1.26A2.76 2.76 0 0 1 12 1.8Z"
+      />
+      <path
+        d="M8.5 12.2l2.3 2.3 4.8-5"
+        fill="none"
+        stroke="#152238"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Multi-lobe conic gradients matching SoundCloud's signature alternating
+ * orange ↔ magenta glowing border around "Latest from artists you follow" cards.
+ */
+const SC_NEW_FRAME_GRADIENT =
+  'conic-gradient(from 0deg, #a81878 0deg, #cf217e 38deg, #ff4b08 68deg, #be1b82 115deg, #d82286 142deg, #a61775 180deg, #ff4c00 220deg, #d42958 250deg, #b91978 286deg, #ff5500 322deg, #a81878 360deg)';
+const SC_REPOST_FRAME_GRADIENT =
+  'conic-gradient(from 0deg, #d9480f 0deg, #ff8800 50deg, #ff4800 120deg, #ffa01a 190deg, #e04008 265deg, #ff7a00 320deg, #d9480f 360deg)';
+const SC_UPLOAD_FRAME_GRADIENT =
+  'conic-gradient(from 0deg, rgba(168,24,120,0.68) 0deg, rgba(207,33,126,0.68) 40deg, rgba(255,85,0,0.68) 72deg, rgba(190,27,130,0.68) 120deg, rgba(166,23,117,0.68) 180deg, rgba(255,76,0,0.68) 220deg, rgba(185,25,120,0.68) 288deg, rgba(255,85,0,0.68) 324deg, rgba(168,24,120,0.68) 360deg)';
+
+function soundCloudCardFrame(badge: 'NEW TRACK' | 'UPLOAD' | 'REPOSTED'): {
+  gradient: string;
+  glowOpacity: string;
+} {
+  if (badge === 'NEW TRACK') {
+    return { gradient: SC_NEW_FRAME_GRADIENT, glowOpacity: 'opacity-80 group-hover/card:opacity-100' };
+  }
+  if (badge === 'REPOSTED') {
+    return { gradient: SC_REPOST_FRAME_GRADIENT, glowOpacity: 'opacity-70 group-hover/card:opacity-95' };
+  }
+  return { gradient: SC_UPLOAD_FRAME_GRADIENT, glowOpacity: 'opacity-45 group-hover/card:opacity-80' };
+}
+
 function TrackHeroCard({
   track,
   activity,
@@ -67,6 +123,7 @@ function TrackHeroCard({
   onToggleLike,
   onToggleRepost,
   eager,
+  preferRepostAge = false,
   onPlay,
 }: {
   track: SoundCloudTrack;
@@ -82,40 +139,37 @@ function TrackHeroCard({
   onToggleLike: () => void;
   onToggleRepost: () => void;
   eager: boolean;
+  preferRepostAge?: boolean;
   onPlay: () => void;
 }) {
   const kind = activity?.kind ?? 'upload';
   const repostActors = getSoundCloudReposterActors(activity, myUserName, myUserId);
+  const releaseMs = streamTrackReleaseTimeMs(track, activity);
   const activityMs = streamTrackActivityTimeMs(track, activity);
-  const badge = streamTrackBadge(kind, activityMs);
-  const age = formatStreamAge(activityMs);
-  const absDate = formatStreamAbsoluteDate(activityMs);
+  const badge = streamTrackBadge(kind, releaseMs);
+  const age = formatStreamAge(preferRepostAge ? activityMs : releaseMs);
+  const repostAgeDiff = kind === 'repost' ? formatStreamRepostAgeDiff(releaseMs, activityMs) : null;
+  const absDate = formatStreamDateTooltip(releaseMs, activityMs, kind);
   const durationLabel = formatDuration(track.durationSec);
   const artistHref = track.artistId ? `/soundcloud/artist/${encodeURIComponent(track.artistId)}` : null;
   const activeVisual = isPlaying || isBuffering;
   const menuTrack = useMemo(() => soundCloudTrackToTrack(track), [track]);
   const isExplicit = track.publisherMetadata?.explicit === true;
 
-  // Consistent color semantics: NEW TRACK = pink→magenta, UPLOAD = subtle slate/orange, REPOSTED = warm amber.
-  const frameClass =
-    badge === 'NEW TRACK'
-      ? 'bg-[linear-gradient(155deg,#ff5a1f_0%,#ff2f6e_52%,#c428a8_100%)] shadow-[0_6px_18px_-6px_rgba(255,70,40,0.42),0_4px_16px_-6px_rgba(220,40,130,0.32)] hover:shadow-[0_10px_24px_-6px_rgba(255,70,40,0.58)]'
-      : badge === 'REPOSTED'
-        ? 'bg-[linear-gradient(155deg,#ff9a00_0%,#ff5500_62%,#b83c14_100%)] shadow-[0_6px_16px_-7px_rgba(255,95,20,0.38)] hover:shadow-[0_10px_22px_-6px_rgba(255,95,20,0.52)]'
-        : 'bg-[linear-gradient(155deg,rgba(255,255,255,0.22)_0%,rgba(255,255,255,0.08)_100%)] shadow-[0_4px_14px_-6px_rgba(0,0,0,0.45)] hover:shadow-[0_8px_20px_-6px_rgba(0,0,0,0.6)]';
+  const { gradient: frameGradient, glowOpacity } = soundCloudCardFrame(badge);
 
   const avatarFallback = (
-    <span className="grid size-6 shrink-0 place-items-center rounded-full bg-white/20 text-[11px] font-bold text-white ring-1 ring-white/25">
+    <span className="grid size-[26px] shrink-0 place-items-center rounded-full bg-white/20 text-[11px] font-bold text-white">
       {artistInitial(track.artist)}
     </span>
   );
 
   const artistInner = (
     <>
-      <div className="relative size-6 shrink-0 overflow-hidden rounded-full ring-1 ring-white/30">
+      <div className="relative size-[26px] shrink-0 overflow-hidden rounded-full bg-black/40">
         <SafeSoundCloudImage
           src={track.artistAvatarUrl}
-          displayWidth={48}
+          displayWidth={56}
           eager={eager}
           className="absolute inset-0 size-full object-cover"
           fallback={avatarFallback}
@@ -124,32 +178,36 @@ function TrackHeroCard({
       <span
         dir="auto"
         title={track.artist}
-        className="min-w-0 truncate text-[12px] font-semibold text-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)] group-hover/artist:underline"
+        className="min-w-0 truncate text-[15px] leading-tight font-medium text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)] group-hover/artist:underline"
       >
         {track.artist}
       </span>
-      {track.artistVerified && (
-        <BadgeCheck
-          size={14}
-          role="img"
-          aria-label="Verified artist"
-          className="shrink-0 fill-[#4a9eff] text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]"
-        />
-      )}
+      {track.artistVerified && <SoundCloudVerifiedBadge />}
     </>
   );
 
   return (
-    <article
-      className={`group/card relative rounded-[16px] p-[2px] transition-[transform,box-shadow] duration-200 ease-out hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:hover:translate-y-0 ${frameClass}`}
-    >
-      {/* Square cover frame with sibling interactive elements (no nested role="button" around links). */}
-      <div className="relative aspect-square w-full overflow-hidden rounded-[14px] bg-[#161618] select-none">
+    <article className="group/card isolate relative rounded-[16px] p-[2px] transition-transform duration-200 ease-out hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:hover:translate-y-0">
+      {/* Crisp multi-lobe conic border */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 rounded-[16px]"
+        style={{ background: frameGradient }}
+      />
+      {/* Color-matched ambient neon glow radiating softly behind the border */}
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute -inset-[1px] -z-1 rounded-[17px] blur-[8px] transition-opacity duration-200 ${glowOpacity}`}
+        style={{ background: frameGradient }}
+      />
+
+      {/* Portrait 4:5 cover frame matching SoundCloud's "Latest from artists you follow" cards */}
+      <div className="relative aspect-[4/5] w-full overflow-hidden rounded-[14px] bg-[#161618] select-none">
         <SafeSoundCloudImage
           src={track.artworkUrl}
-          displayWidth={360}
+          displayWidth={420}
           eager={eager}
-          className="absolute inset-0 size-full object-cover transition-transform duration-300 ease-out group-hover/card:scale-[1.04] motion-reduce:transition-none motion-reduce:group-hover/card:scale-100"
+          className="absolute inset-0 size-full object-cover transition-transform duration-300 ease-out group-hover/card:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover/card:scale-100"
           fallback={
             <div className="absolute inset-0 grid place-items-center bg-[linear-gradient(145deg,#2a1f24,#141417)] text-white/40">
               <Disc3 size={40} strokeWidth={1.5} aria-hidden="true" />
@@ -157,17 +215,22 @@ function TrackHeroCard({
           }
         />
 
-        {/* Balanced top/bottom scrims keep text legible without darkening the center artwork. */}
+        {/* Light top/bottom scrims keep text crisp without muddying the cover artwork */}
         <div
-          className="pointer-events-none absolute inset-x-0 top-0 h-1/3 bg-gradient-to-b from-black/72 via-black/26 to-transparent"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[28%] bg-gradient-to-b from-black/52 via-black/14 to-transparent"
           aria-hidden="true"
         />
         <div
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-[52%] bg-gradient-to-t from-black/92 via-black/52 to-transparent"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-[36%] bg-gradient-to-t from-black/72 via-black/22 to-transparent"
+          aria-hidden="true"
+        />
+        {/* Gentle contrast wash only on hover/focus when extra track metadata appears */}
+        <div
+          className="pointer-events-none absolute inset-0 bg-black/0 transition-colors duration-200 group-hover/card:bg-black/28 group-focus-within/card:bg-black/28"
           aria-hidden="true"
         />
 
-        {/* Artwork hit target & keyboard play/pause button (sibling of title/artist links). */}
+        {/* Artwork hit target & keyboard play/pause button (sibling of title/artist links) */}
         <button
           type="button"
           aria-pressed={isCurrent && activeVisual}
@@ -182,44 +245,26 @@ function TrackHeroCard({
           className="group/play absolute inset-0 z-1 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white"
         >
           <span
-            className={`absolute top-1/2 left-1/2 grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-black/58 text-white shadow-lg ring-1 ring-white/25 backdrop-blur-md transition-opacity duration-150 ${
+            className={`absolute top-1/2 left-1/2 grid size-12 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-black/58 text-white shadow-lg ring-1 ring-white/25 backdrop-blur-md transition-opacity duration-150 ${
               isCurrent
                 ? 'opacity-100'
-                : 'opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 sm:group-focus-within/card:opacity-100 group-focus-visible/play:opacity-100'
+                : 'opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 group-focus-visible/play:opacity-100'
             }`}
             aria-hidden="true"
           >
-            {isCurrent && activeVisual ? <Pause size={18} fill="currentColor" /> : <PlayIcon size={18} />}
+            {isCurrent && activeVisual ? <Pause size={20} fill="currentColor" /> : <PlayIcon size={20} />}
           </span>
         </button>
 
-        {/* Top row: single-line badge + age pill (full width at rest, never crushed by inactive actions) */}
-        <div className="pointer-events-none absolute inset-x-2.5 top-2.5 z-2 flex items-center justify-between gap-1.5">
-          <span className="truncate rounded-pill bg-black/52 px-2 py-0.5 text-[10px] font-bold tracking-[0.06em] text-white uppercase backdrop-blur-sm">
+        {/* Top-left plain uppercase SoundCloud label (no pill background) */}
+        <div className="pointer-events-none absolute top-3.5 left-3.5 right-3.5 z-2 flex items-center justify-between gap-2 transition-[padding] duration-150 group-hover/card:pr-20 group-focus-within/card:pr-20 has-[~div_[data-open]]:pr-20">
+          <span className="truncate text-[12px] leading-none font-bold tracking-[0.06em] text-white uppercase drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)] sm:text-[13px]">
             {badge}
           </span>
-          <div className="flex shrink-0 items-center gap-1">
-            {scLiked && (
-              <span
-                className="grid size-5 place-items-center rounded-full bg-black/52 text-[#ff6b2b] backdrop-blur-sm group-hover/card:hidden group-focus-within/card:hidden"
-                aria-hidden="true"
-              >
-                <Heart size={11} strokeWidth={2.3} className="fill-current" />
-              </span>
-            )}
-            {age && (
-              <span
-                title={absDate}
-                className="shrink-0 rounded-pill bg-black/52 px-1.5 py-0.5 text-[10px] font-semibold text-white/90 backdrop-blur-sm tabular-nums group-hover/card:opacity-0 group-focus-within/card:opacity-0 transition-opacity"
-              >
-                {age}
-              </span>
-            )}
-          </div>
         </div>
 
-        {/* Action pill overlaid at top-right on hover/focus (always clickable for keyboard users) */}
-        <div className="pointer-events-auto absolute top-2 right-2 z-3 flex items-center gap-0.5 rounded-pill bg-black/68 p-0.5 backdrop-blur-md transition-opacity duration-150 opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 has-[[data-open]]:opacity-100">
+        {/* Quick actions overlaid at top-right only on hover/focus */}
+        <div className="pointer-events-none absolute top-2.5 right-2.5 z-3 flex items-center gap-0.5 rounded-pill bg-black/68 p-0.5 backdrop-blur-md transition-opacity duration-150 opacity-0 group-hover/card:pointer-events-auto group-hover/card:opacity-100 group-focus-within/card:pointer-events-auto group-focus-within/card:opacity-100 has-[[data-open]]:pointer-events-auto has-[[data-open]]:opacity-100">
           <button
             type="button"
             aria-label={scLiked ? `Unlike ${track.title}` : `Like ${track.title}`}
@@ -257,52 +302,71 @@ function TrackHeroCard({
           />
         </div>
 
-        {/* Bottom metadata: title (+ badges + duration), artist avatar + name, repost attribution */}
-        <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 z-2 flex flex-col gap-1">
-          <div className="flex items-center justify-between gap-2">
-            <div className="pointer-events-auto flex min-w-0 items-center">
-              <PrefetchLink
-                to={`/soundcloud/track/${encodeURIComponent(track.id)}`}
-                dir="auto"
-                title={track.title}
-                onClick={(e) => e.stopPropagation()}
-                className="truncate text-[13.5px] leading-tight font-bold text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)] hover:underline"
-              >
-                {track.title}
-              </PrefetchLink>
-              {isExplicit && <ExplicitBadge size={11} />}
-              {track.snipped && <PreviewBadge />}
+        {/* Bottom area: artist row anchored at exact bottom-left; extra metadata fades in above on hover */}
+        <div className="pointer-events-none absolute inset-x-3.5 bottom-3.5 z-2 flex flex-col justify-end gap-1.5">
+          <div className="flex flex-col gap-1 opacity-0 transition-opacity duration-150 group-hover/card:opacity-100 group-focus-within/card:opacity-100">
+            <div className="flex items-center justify-between gap-2">
+              <div className="pointer-events-none flex min-w-0 items-center group-hover/card:pointer-events-auto group-focus-within/card:pointer-events-auto">
+                <PrefetchLink
+                  to={`/soundcloud/track/${encodeURIComponent(track.id)}`}
+                  dir="auto"
+                  title={track.title}
+                  onClick={(e) => e.stopPropagation()}
+                  className="truncate text-[13px] leading-tight font-semibold text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)] hover:underline"
+                >
+                  {track.title}
+                </PrefetchLink>
+                {isExplicit && <ExplicitBadge size={11} />}
+                {track.snipped && <PreviewBadge />}
+              </div>
+              {(age || durationLabel) && (
+                <div className="flex shrink-0 items-center gap-1">
+                  {age && (
+                    <span
+                      title={absDate}
+                      className="rounded-pill bg-black/50 px-1.5 py-0.5 text-[10px] font-medium text-white/85 tabular-nums backdrop-blur-sm"
+                    >
+                      {age}
+                    </span>
+                  )}
+                  {durationLabel && (
+                    <span className="rounded-pill bg-black/50 px-1.5 py-0.5 text-[10px] font-medium text-white/90 tabular-nums backdrop-blur-sm">
+                      {durationLabel}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
-            {durationLabel && (
-              <span className="shrink-0 rounded-pill bg-black/48 px-1.5 py-0.5 text-[10px] font-medium text-white/90 tabular-nums backdrop-blur-sm">
-                {durationLabel}
-              </span>
+
+            {repostActors.length > 0 && (
+              <div className="pointer-events-none flex items-center gap-1 group-hover/card:pointer-events-auto group-focus-within/card:pointer-events-auto">
+                <ReposterAttribution
+                  actors={repostActors}
+                  prefix={kind === 'upload' ? 'Also reposted' : 'Reposted'}
+                  className="min-w-0 text-[11px] font-medium text-[#ff9457] drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
+                />
+                {repostAgeDiff && (
+                  <span title={absDate} className="shrink-0 text-[10px] font-medium text-white/80 tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+                    · reposted {repostAgeDiff}
+                  </span>
+                )}
+              </div>
             )}
           </div>
 
-          <div className="pointer-events-auto flex min-w-0 items-center gap-1.5">
+          <div className="pointer-events-auto flex min-w-0 items-center gap-2">
             {artistHref ? (
               <PrefetchLink
                 to={artistHref}
                 onClick={(e) => e.stopPropagation()}
-                className="group/artist flex min-w-0 items-center gap-1.5"
+                className="group/artist flex min-w-0 items-center gap-2"
               >
                 {artistInner}
               </PrefetchLink>
             ) : (
-              <div className="flex min-w-0 items-center gap-1.5">{artistInner}</div>
+              <div className="flex min-w-0 items-center gap-2">{artistInner}</div>
             )}
           </div>
-
-          {repostActors.length > 0 && (
-            <div className="pointer-events-auto">
-              <ReposterAttribution
-                actors={repostActors}
-                prefix={kind === 'upload' ? 'Also reposted' : 'Reposted'}
-                className="text-[11px] font-medium text-[#ff9457] drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
-              />
-            </div>
-          )}
         </div>
       </div>
     </article>
@@ -316,6 +380,7 @@ function PlaylistHeroCard({
   myUserName,
   isCurrent,
   eager,
+  preferRepostAge = false,
 }: {
   playlist: SoundCloudPlaylist;
   activity: SoundCloudStreamActivity | undefined;
@@ -323,30 +388,39 @@ function PlaylistHeroCard({
   myUserName: string | null;
   isCurrent: boolean;
   eager: boolean;
+  preferRepostAge?: boolean;
 }) {
   const kind = activity?.kind ?? 'upload';
   const repostActors = getSoundCloudReposterActors(activity, myUserName, myUserId);
+  const releaseMs = streamPlaylistReleaseTimeMs(playlist, activity);
   const activityMs = streamPlaylistActivityTimeMs(playlist, activity);
-  const badge = streamPlaylistBadge(playlist.isAlbum, kind, activityMs);
-  const age = formatStreamAge(activityMs);
-  const absDate = formatStreamAbsoluteDate(activityMs);
+  const badge = streamPlaylistBadge(playlist.isAlbum, kind, releaseMs);
+  const age = formatStreamAge(preferRepostAge ? activityMs : releaseMs);
+  const repostAgeDiff = kind === 'repost' ? formatStreamRepostAgeDiff(releaseMs, activityMs) : null;
+  const absDate = formatStreamDateTooltip(releaseMs, activityMs, kind);
   const countLabel = playlist.trackCount > 0 ? formatSoundCloudTrackCount(playlist.trackCount) : null;
 
-  const frameClass =
-    kind === 'repost'
-      ? 'bg-[linear-gradient(155deg,#ff9a00_0%,#ff5500_62%,#b83c14_100%)] shadow-[0_6px_16px_-7px_rgba(255,95,20,0.38)] hover:shadow-[0_10px_22px_-6px_rgba(255,95,20,0.52)]'
-      : 'bg-[linear-gradient(155deg,#ff7a18_0%,#d63384_55%,#6f42c1_100%)] shadow-[0_6px_18px_-6px_rgba(255,90,40,0.38)] hover:shadow-[0_10px_24px_-6px_rgba(255,90,40,0.52)]';
+  const isFreshUpload = releaseMs > 0 && Date.now() - releaseMs <= STREAM_NEW_WINDOW_MS;
+  const frame = soundCloudCardFrame(kind === 'repost' ? 'REPOSTED' : isFreshUpload ? 'NEW TRACK' : 'UPLOAD');
 
   return (
-    <article
-      className={`group/card relative rounded-[16px] p-[2px] transition-[transform,box-shadow] duration-200 ease-out hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:hover:translate-y-0 ${frameClass}`}
-    >
-      <div className="relative aspect-square w-full overflow-hidden rounded-[14px] bg-[#161618]">
+    <article className="group/card isolate relative rounded-[16px] p-[2px] transition-transform duration-200 ease-out hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:hover:translate-y-0">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 rounded-[16px]"
+        style={{ background: frame.gradient }}
+      />
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute -inset-[1px] -z-1 rounded-[17px] blur-[8px] transition-opacity duration-200 ${frame.glowOpacity}`}
+        style={{ background: frame.gradient }}
+      />
+      <div className="relative aspect-[4/5] w-full overflow-hidden rounded-[14px] bg-[#161618] select-none">
         <SafeSoundCloudImage
           src={playlist.artworkUrl}
-          displayWidth={360}
+          displayWidth={420}
           eager={eager}
-          className="absolute inset-0 size-full object-cover transition-transform duration-300 ease-out group-hover/card:scale-[1.04] motion-reduce:transition-none motion-reduce:group-hover/card:scale-100"
+          className="absolute inset-0 size-full object-cover transition-transform duration-300 ease-out group-hover/card:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover/card:scale-100"
           fallback={
             <div className="absolute inset-0 grid place-items-center bg-[linear-gradient(145deg,#2a1f24,#141417)] text-white/40">
               <Disc3 size={40} strokeWidth={1.5} aria-hidden="true" />
@@ -354,11 +428,15 @@ function PlaylistHeroCard({
           }
         />
         <div
-          className="pointer-events-none absolute inset-x-0 top-0 h-1/3 bg-gradient-to-b from-black/72 via-black/26 to-transparent"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[28%] bg-gradient-to-b from-black/52 via-black/14 to-transparent"
           aria-hidden="true"
         />
         <div
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/92 via-black/50 to-transparent"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-[36%] bg-gradient-to-t from-black/72 via-black/22 to-transparent"
+          aria-hidden="true"
+        />
+        <div
+          className="pointer-events-none absolute inset-0 bg-black/0 transition-colors duration-200 group-hover/card:bg-black/24 group-focus-within/card:bg-black/24"
           aria-hidden="true"
         />
         <PrefetchLink
@@ -366,31 +444,45 @@ function PlaylistHeroCard({
           aria-label={`Open ${playlist.isAlbum ? 'album' : 'set'} ${playlist.title}${isCurrent ? ' (playing)' : ''}`}
           className="absolute inset-0 z-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white"
         />
-        <div className="pointer-events-none absolute inset-x-2.5 top-2.5 z-2 flex items-center justify-between gap-1.5">
-          <div className="flex min-w-0 items-center gap-1">
-            <span className="truncate rounded-pill bg-black/48 px-2 py-0.5 text-[10px] font-bold tracking-[0.06em] text-white uppercase backdrop-blur-sm">
-              {badge}
-            </span>
+        <div className="pointer-events-none absolute inset-x-3.5 top-3.5 z-2 flex items-center justify-between gap-2">
+          <span className="truncate text-[12px] leading-none font-bold tracking-[0.06em] text-white uppercase drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)] sm:text-[13px]">
+            {badge}
+          </span>
+          <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/card:opacity-100 group-focus-within/card:opacity-100">
             {age && (
               <span
                 title={absDate}
-                className="shrink-0 rounded-pill bg-black/48 px-1.5 py-0.5 text-[10px] font-semibold text-white/90 tabular-nums backdrop-blur-sm"
+                className="shrink-0 rounded-pill bg-black/52 px-1.5 py-0.5 text-[10px] font-semibold text-white/90 tabular-nums backdrop-blur-sm"
               >
                 {age}
               </span>
             )}
+            {countLabel && (
+              <span className="shrink-0 rounded-pill bg-black/52 px-1.5 py-0.5 text-[10px] font-semibold text-white/90 backdrop-blur-sm">
+                {countLabel}
+              </span>
+            )}
           </div>
-          {countLabel && (
-            <span className="shrink-0 rounded-pill bg-black/48 px-1.5 py-0.5 text-[10px] font-semibold text-white/90 backdrop-blur-sm">
-              {countLabel}
-            </span>
-          )}
         </div>
-        <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 z-2 flex flex-col gap-1">
+        <div className="pointer-events-none absolute inset-x-3.5 bottom-3.5 z-2 flex flex-col justify-end gap-1">
+          {repostActors.length > 0 && (
+            <div className="pointer-events-none flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/card:pointer-events-auto group-hover/card:opacity-100 group-focus-within/card:pointer-events-auto group-focus-within/card:opacity-100">
+              <ReposterAttribution
+                actors={repostActors}
+                prefix={kind === 'upload' ? 'Also reposted' : 'Reposted'}
+                className="min-w-0 text-[11px] font-medium text-[#ff9457] drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
+              />
+              {repostAgeDiff && (
+                <span title={absDate} className="shrink-0 text-[10px] font-medium text-white/80 tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+                  · reposted {repostAgeDiff}
+                </span>
+              )}
+            </div>
+          )}
           <p
             dir="auto"
             title={playlist.title}
-            className="truncate text-[13.5px] leading-tight font-bold text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]"
+            className="truncate text-[15px] leading-tight font-medium text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]"
           >
             {playlist.title}
           </p>
@@ -398,19 +490,10 @@ function PlaylistHeroCard({
             <p
               dir="auto"
               title={playlist.owner}
-              className="truncate text-[12px] font-semibold text-white/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
+              className="truncate text-[12px] font-medium text-white/85 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
             >
               {playlist.owner}
             </p>
-          )}
-          {repostActors.length > 0 && (
-            <div className="pointer-events-auto">
-              <ReposterAttribution
-                actors={repostActors}
-                prefix={kind === 'upload' ? 'Also reposted' : 'Reposted'}
-                className="text-[11px] font-medium text-[#ff9457]"
-              />
-            </div>
           )}
         </div>
       </div>
@@ -459,12 +542,19 @@ export function SoundCloudFollowingCards({ stream }: SoundCloudFollowingCardsPro
 
   const myUserId = auth.state === 'ready' ? auth.auth.user?.id ?? null : null;
   const myUserName = auth.state === 'ready' ? auth.auth.user?.name ?? null : null;
+  const followedUserIds =
+    libraryState.data && !libraryState.data.followingTruncated ? libraryState.data.followingIds : null;
   const likedSet = useMemo(() => new Set(libraryState.data?.likedTrackIds ?? []), [libraryState.data?.likedTrackIds]);
   const repostedSet = useMemo(() => new Set(libraryState.data?.repostedTrackIds ?? []), [libraryState.data?.repostedTrackIds]);
 
   const collected = useMemo(
-    () => collectSoundCloudStream(stream.data?.pages ?? [], hidePreviews),
-    [stream.data, hidePreviews],
+    () =>
+      collectSoundCloudStream(stream.data?.pages ?? [], hidePreviews, {
+        currentUserId: myUserId,
+        currentUserName: myUserName,
+        followedUserIds,
+      }),
+    [stream.data, hidePreviews, myUserId, myUserName, followedUserIds],
   );
 
   const classify = (act: SoundCloudStreamActivity | undefined) =>
@@ -486,15 +576,26 @@ export function SoundCloudFollowingCards({ stream }: SoundCloudFollowingCardsPro
     return { all: collected.tracks.length + collected.playlists.length, uploads, reposts };
   }, [collected, myUserId, myUserName]);
 
-  const filteredTracks = useMemo(() => {
-    if (filter === 'all') return collected.tracks;
-    return collected.tracks.filter((t) => classify(collected.trackActivity[t.id]) === (filter === 'uploads' ? 'upload' : 'repost'));
-  }, [collected, filter, myUserId, myUserName]);
+  // One canonical release-date order across All / Uploads / Reposts mirroring Library Stream.
+  const filteredTracks = useMemo(
+    () =>
+      filter === 'all'
+        ? collected.tracks
+        : collected.tracks.filter(
+            (t) => classify(collected.trackActivity[t.id]) === (filter === 'uploads' ? 'upload' : 'repost'),
+          ),
+    [collected, filter, myUserId, myUserName],
+  );
 
-  const filteredPlaylists = useMemo(() => {
-    if (filter === 'all') return collected.playlists;
-    return collected.playlists.filter((pl) => classify(collected.playlistActivity[pl.id]) === (filter === 'uploads' ? 'upload' : 'repost'));
-  }, [collected, filter, myUserId, myUserName]);
+  const filteredPlaylists = useMemo(
+    () =>
+      filter === 'all'
+        ? collected.playlists
+        : collected.playlists.filter(
+            (pl) => classify(collected.playlistActivity[pl.id]) === (filter === 'uploads' ? 'upload' : 'repost'),
+          ),
+    [collected, filter, myUserId, myUserName],
+  );
 
   const queueTracks = useMemo(
     () => filteredTracks.map((t, i) => soundCloudTrackToTrack(t, i + 1)),
@@ -526,55 +627,34 @@ export function SoundCloudFollowingCards({ stream }: SoundCloudFollowingCardsPro
   const handleLoadMore = async () => {
     if (scanningMore || stream.isFetchingNextPage || !stream.hasNextPage) return;
     setScanError(null);
-    if (filter === 'all') {
-      const res = await stream.fetchNextPage();
-      if (res.isFetchNextPageError && res.error) {
-        setScanError(res.error instanceof Error ? res.error.message : String(res.error));
-      }
-      return;
-    }
-
-    const expectedCategory = filter === 'uploads' ? 'upload' : 'repost';
-    const seenTrackIds = new Set(collected.tracks.map((t) => t.id));
-    const seenPlaylistIds = new Set(collected.playlists.map((p) => p.id));
-    let pagesScanned = 0;
-    let canContinue: boolean = stream.hasNextPage;
     setScanProgress({ done: 0, max: MAX_SCAN_PAGES });
     try {
-      while (pagesScanned < MAX_SCAN_PAGES && canContinue) {
-        const res = await stream.fetchNextPage();
-        pagesScanned++;
-        setScanProgress({ done: pagesScanned, max: MAX_SCAN_PAGES });
-        if (res.isFetchNextPageError || !res.data) {
-          const msg = res.error instanceof Error ? res.error.message : 'Couldn’t load more from Stream.';
-          setScanError(msg);
-          return;
-        }
-        const newestPage = res.data.pages[res.data.pages.length - 1];
-        canContinue = Boolean(res.hasNextPage);
-        if (newestPage) {
-          let foundNew = false;
-          for (const t of newestPage.tracks) {
-            if (seenTrackIds.has(t.id)) continue;
-            seenTrackIds.add(t.id);
-            if (classifySoundCloudStreamItem(newestPage.trackActivity?.[t.id], myUserName, myUserId) === expectedCategory) {
-              foundNew = true;
-            }
-          }
-          for (const pl of newestPage.playlists) {
-            if (seenPlaylistIds.has(pl.id)) continue;
-            seenPlaylistIds.add(pl.id);
-            if (classifySoundCloudStreamItem(newestPage.playlistActivity?.[pl.id], myUserName, myUserId) === expectedCategory) {
-              foundNew = true;
-            }
-          }
-          if (foundNew) return;
-        }
+      const outcome = await scanLoadMoreStream({
+        filter,
+        hasNextPage: stream.hasNextPage,
+        pages: stream.data?.pages ?? [],
+        hidePreviews,
+        myUserId,
+        myUserName,
+        followedUserIds,
+        maxScanPages: MAX_SCAN_PAGES,
+        fetchNextPage: () => stream.fetchNextPage(),
+        onProgress: (done, max) => setScanProgress({ done, max }),
+      });
+      if (outcome.error) {
+        setScanError(outcome.error);
+        return;
       }
-      if (!canContinue) {
-        toast(`No more ${filter} found in your Stream.`);
-      } else {
-        toast(`No new ${filter} found in the next ${pagesScanned} pages. Click Load more to keep scanning.`);
+      if (!outcome.foundNew) {
+        if (!outcome.hasNextPage) {
+          toast(filter === 'all' ? 'You’re all caught up — end of Stream.' : `No more ${filter} found in your Stream.`);
+        } else {
+          toast(
+            filter === 'all'
+              ? `No new items found in the next ${outcome.pagesScanned} pages. Click Load more to keep scanning.`
+              : `No new ${filter} found in the next ${outcome.pagesScanned} pages. Click Load more to keep scanning.`,
+          );
+        }
       }
     } finally {
       setScanProgress(null);
@@ -644,7 +724,7 @@ export function SoundCloudFollowingCards({ stream }: SoundCloudFollowingCardsPro
           </button>
           <PrefetchLink
             to={seeAllHref}
-            className="inline-flex h-9 items-center rounded-pill bg-quinary px-4 type-callout-emphasized text-primary transition-colors hover:bg-quaternary"
+            className="inline-flex h-9 items-center rounded-pill bg-quaternary px-4 type-callout-emphasized text-primary transition-opacity hover:opacity-85"
           >
             See All
           </PrefetchLink>
@@ -709,12 +789,15 @@ export function SoundCloudFollowingCards({ stream }: SoundCloudFollowingCardsPro
 
       {visibleTracks.length > 0 && (
         <section aria-label="Latest from artists you follow">
-          <ul className="grid grid-cols-2 gap-3 sm:gap-4 min-[980px]:grid-cols-3 min-[1220px]:grid-cols-4 min-[1540px]:grid-cols-5">
+          <ul className="grid grid-cols-2 gap-4 sm:gap-5 min-[980px]:grid-cols-3 min-[1220px]:grid-cols-4 min-[1540px]:grid-cols-5">
             {visibleTracks.map((track, idx) => {
               const mappedTrack = queueTracks[idx]!;
-              const isCurrent = isTrackRowCurrent(nowPlaying, activeSource, mappedTrack, {
-                source: SOUNDCLOUD_STREAM_SOURCE,
-              });
+              const sameSource = isSameQueueSource(activeSource, SOUNDCLOUD_STREAM_SOURCE);
+              const isCurrent =
+                sameSource &&
+                isTrackRowCurrent(nowPlaying, activeSource, mappedTrack, {
+                  source: SOUNDCLOUD_STREAM_SOURCE,
+                });
               const isPlaying = isCurrent && playerStatus === 'playing';
               const isBuffering = isCurrent && playerStatus === 'buffering';
               const isErrored = isCurrent && playerStatus === 'error';
@@ -734,6 +817,7 @@ export function SoundCloudFollowingCards({ stream }: SoundCloudFollowingCardsPro
                     onToggleLike={() => handleToggleLike(track.id, !likedSet.has(track.id))}
                     onToggleRepost={() => handleToggleRepost(track.id, !repostedSet.has(track.id))}
                     eager={idx < 8}
+                    preferRepostAge={false}
                     onPlay={() => {
                       if (isCurrent && !isErrored) {
                         usePlayer.getState().togglePlay();
@@ -763,7 +847,7 @@ export function SoundCloudFollowingCards({ stream }: SoundCloudFollowingCardsPro
       {filteredPlaylists.length > 0 && (
         <section className={filteredTracks.length > 0 ? 'mt-8' : 'mt-2'} aria-label="Playlists & Sets">
           <h3 className="mb-3.5 type-title-2-emphasized">Playlists &amp; Sets</h3>
-          <ul className="grid grid-cols-2 gap-3 sm:gap-4 min-[980px]:grid-cols-3 min-[1220px]:grid-cols-4 min-[1540px]:grid-cols-5">
+          <ul className="grid grid-cols-2 gap-4 sm:gap-5 min-[980px]:grid-cols-3 min-[1220px]:grid-cols-4 min-[1540px]:grid-cols-5">
             {filteredPlaylists.map((pl, idx) => (
               <li key={pl.id} className="min-w-0">
                 <PlaylistHeroCard
@@ -773,6 +857,7 @@ export function SoundCloudFollowingCards({ stream }: SoundCloudFollowingCardsPro
                   myUserName={myUserName}
                   isCurrent={isQueueSourceCurrent(activeSource, 'playlist', `soundcloud:${pl.id}`)}
                   eager={filteredTracks.length === 0 && idx < 8}
+                  preferRepostAge={false}
                 />
               </li>
             ))}

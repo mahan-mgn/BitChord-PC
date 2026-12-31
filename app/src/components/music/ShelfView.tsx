@@ -161,31 +161,122 @@ export const trackItem = (track: Track): MusicItem => ({
   preview: track.preview,
 });
 
+/** Splits an ordered list into page chunks of `cols * rows` items so each page fills row-major (left→right, top→bottom). */
+export function chunkShelfRows<T>(items: readonly T[], cols: number, rows = 4): T[][] {
+  const safeCols = Math.max(1, Math.floor(cols));
+  const safeRows = Math.max(1, Math.floor(rows));
+  const pageSize = safeCols * safeRows;
+  const pages: T[][] = [];
+  for (let i = 0; i < items.length; i += pageSize) {
+    pages.push(items.slice(i, i + pageSize));
+  }
+  return pages;
+}
+
+function shelfColsForWidth(containerWidth: number): number {
+  if (containerWidth >= 1280) return 4;
+  if (containerWidth >= 940) return 3;
+  if (containerWidth >= 560) return 2;
+  return 1;
+}
+
+function RowMajorTrackShelfScroller({
+  tracks,
+  source,
+  rows = 4,
+}: {
+  tracks: Track[];
+  source: QueueSource;
+  rows?: number;
+}) {
+  const { ref, edges, onScroll, page } = useShelfScroll<HTMLDivElement>();
+  const [cols, setCols] = useState(() => {
+    if (typeof window === 'undefined') return 3;
+    return shelfColsForWidth(Math.max(320, window.innerWidth - 280));
+  });
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measureCols = () => {
+      const style = getComputedStyle(el);
+      const pad =
+        (Number.parseFloat(style.paddingInlineStart) || 0) +
+        (Number.parseFloat(style.paddingInlineEnd) || 0);
+      const inner = el.clientWidth - pad;
+      if (inner > 0) setCols(shelfColsForWidth(inner));
+    };
+    measureCols();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measureCols);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref]);
+
+  const pages = chunkShelfRows(tracks, cols, rows);
+  const pageSize = cols * rows;
+
+  return (
+    <div className="group/shelf relative">
+      <div
+        ref={ref}
+        onScroll={onScroll}
+        className="-my-[15px] flex gap-5 overflow-x-auto overflow-y-hidden overscroll-x-none px-(--shelf-gutter,var(--body-gutter)) py-[15px] scroll-px-(--shelf-gutter,var(--body-gutter)) snap-x snap-mandatory scroll-smooth motion-reduce:scroll-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {pages.map((pageTracks, pageIdx) => (
+          <ul
+            key={pageIdx}
+            className="grid w-full shrink-0 snap-start grid-flow-row gap-x-5 gap-y-0 *:min-w-0"
+            style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+          >
+            {pageTracks.map((track, localIdx) => {
+              const globalIdx = pageIdx * pageSize + localIdx;
+              return (
+                <li key={track.videoId}>
+                  <TrackLockup item={trackItem(track)} onPlay={() => playList(tracks, globalIdx, { source })} />
+                </li>
+              );
+            })}
+          </ul>
+        ))}
+      </div>
+      <ShelfArrows edges={edges} page={page} />
+    </div>
+  );
+}
+
 /**
  * Songs in four rows, as the phone's Top Songs and Recently Played: any one
- * plays the whole shelf from there.
+ * plays the whole shelf from there. Pass `flow="row"` to preserve strict
+ * row-major reading/DOM/keyboard order across paged horizontal screens.
  */
 export function TrackShelf({
   title,
   to,
   tracks,
   source,
+  flow = 'column',
 }: {
   title: string;
   to?: string | null;
   tracks: Track[];
   source: QueueSource;
+  flow?: 'column' | 'row';
 }) {
   return (
     <section className={shelfSection} aria-label={title}>
       <ShelfTitle title={title} to={to} />
-      <ShelfScroller kind="tracks">
-        {tracks.map((track, i) => (
-          <li key={track.videoId}>
-            <TrackLockup item={trackItem(track)} onPlay={() => playList(tracks, i, { source })} />
-          </li>
-        ))}
-      </ShelfScroller>
+      {flow === 'row' ? (
+        <RowMajorTrackShelfScroller tracks={tracks} source={source} />
+      ) : (
+        <ShelfScroller kind="tracks">
+          {tracks.map((track, i) => (
+            <li key={track.videoId}>
+              <TrackLockup item={trackItem(track)} onPlay={() => playList(tracks, i, { source })} />
+            </li>
+          ))}
+        </ShelfScroller>
+      )}
     </section>
   );
 }

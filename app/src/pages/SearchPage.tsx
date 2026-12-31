@@ -12,6 +12,7 @@ import { PlayingIndicator } from '@/components/music/PlayingIndicator';
 import { SearchField } from '@/components/music/SearchField';
 import { Shelves } from '@/components/music/ShelfView';
 import { EmptyState, LoadError, NeedsExtension } from '@/components/music/States';
+import { StreamInlineAlert } from '@/components/music/soundCloudStreamShared';
 import { TrackList } from '@/components/music/TrackList';
 import { TrackMenu } from '@/components/music/TrackMenu';
 import { hrefFor } from '@/components/music/links';
@@ -24,6 +25,7 @@ import type { MusicItem, SearchResults, Shelf, Track } from '@/data/music/types'
 import {
   filterVisibleSoundCloudTracks,
   isSoundCloudUrl,
+  parseSoundCloudTimestampSec,
   searchSoundCloud,
   soundCloudPlaylistToMusicItem,
   soundCloudTrackToMusicItem,
@@ -76,7 +78,7 @@ const topMenu =
   'absolute right-2 bottom-2 z-3 grid size-7 place-items-center rounded-full text-key opacity-0 transition-opacity duration-100 ease-in group-hover/top:opacity-100 focus-visible:opacity-100 hover:bg-quinary data-open:opacity-100';
 const topText = 'flex min-w-0 flex-col gap-0.5';
 
-function TopResult({ item }: { item: MusicItem }) {
+function TopResult({ item, startSec }: { item: MusicItem; startSec?: number | null }) {
   const href = hrefFor(item);
   const playable = item.kind === 'song' || item.kind === 'video';
   const current = usePlayer((s) => {
@@ -132,7 +134,12 @@ function TopResult({ item }: { item: MusicItem }) {
           {body}
         </PrefetchLink>
       ) : (
-        <button className={top} onClick={() => playTrack(item)}>
+        <button
+          className={top}
+          onClick={() =>
+            playTrack(item, null, undefined, startSec != null ? { startSec } : undefined)
+          }
+        >
           {body}
         </button>
       )}
@@ -295,6 +302,7 @@ function SoundCloudResults({ query }: { query: string }) {
 
   const search = useSoundCloudSearch(query, filter, SC_SEARCH_PAGE_SIZE, 0);
   const isUrl = isSoundCloudUrl(query);
+  const urlStartSec = isUrl ? parseSoundCloudTimestampSec(query) : null;
 
   const filterBar = !isUrl && (
     <div className="mx-(--body-gutter) mt-3 mb-2 flex flex-wrap items-center gap-2">
@@ -525,12 +533,28 @@ function SoundCloudResults({ query }: { query: string }) {
           <h2 className={sectionTitle}>Top Results</h2>
           <div className={topGrid}>
             {top.map((item) => (
-              <TopResult key={`${item.kind}:${item.id}`} item={item} />
+              <TopResult
+                key={`${item.kind}:${item.id}`}
+                item={item}
+                startSec={isUrl && item.kind === 'song' ? urlStartSec : null}
+              />
             ))}
           </div>
         </section>
       )}
-      <Shelves shelves={shelves} />
+      {isUrl && visibleTracks.length > 0 && (
+        <div className={seeAllTracks}>
+          <TrackList
+            tracks={visibleTracks.map((t, i) => soundCloudTrackToTrack(t, i + 1))}
+            variant="playlist"
+            source={{ title: `SoundCloud: ${query}`, type: 'search' }}
+            onPlayTrack={(track) =>
+              playTrack(track, null, { title: `SoundCloud: ${query}`, type: 'search' }, urlStartSec != null ? { startSec: urlStartSec } : undefined)
+            }
+          />
+        </div>
+      )}
+      <Shelves shelves={isUrl ? shelves.filter((s) => s.title !== 'Tracks') : shelves} />
     </>
   );
 }
@@ -550,6 +574,15 @@ function SoundCloudLanding() {
   return (
     <>
       <CategoryTiles groups={soundCloudCategoryGroups()} />
+      {selections.isError && !selections.data && (
+        <div className="mx-(--body-gutter) mt-6">
+          <StreamInlineAlert
+            message={`Couldn’t load SoundCloud selections: ${selections.error instanceof Error ? selections.error.message : String(selections.error)}`}
+            onRetry={() => void selections.refetch()}
+            retrying={selections.isFetching}
+          />
+        </div>
+      )}
       {selections.data && selectionShelves.length > 0 && <Shelves shelves={selectionShelves} />}
     </>
   );
