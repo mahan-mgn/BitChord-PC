@@ -48,8 +48,12 @@ import {
   useSignedIn,
 } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
-import { getSoundCloudTrackMeta, isSoundCloudKey, soundCloudTrackIdOf } from '@/data/soundcloud/api';
+import type { SoundCloudPlaylist } from '@bitchord/shared/bridge';
+import { getSoundCloudPlaylistMeta, getSoundCloudTrackMeta, isSoundCloudKey, soundCloudTrackIdOf } from '@/data/soundcloud/api';
 import {
+  isTempSoundCloudPlaylistId,
+  isTrackGuardedInPlaylist,
+  soundCloudKeys,
   useCreateSoundCloudPlaylist,
   useSetSoundCloudTrackLike,
   useSetSoundCloudTrackRepost,
@@ -57,6 +61,7 @@ import {
   useSoundCloudPlaylists,
   useUpdateSoundCloudPlaylistTracks,
 } from '@/data/soundcloud/queries';
+import { queryClient } from '@/lib/queryClient';
 import { useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
 import { ensureAddonsLoaded, useAddons } from '@/addons/store';
 import { useUpgrades } from '@/addons/upgrade';
@@ -188,14 +193,11 @@ function SoundCloudPlaylistChoices({
           onSubmit={(e) => {
             e.preventDefault();
             const title = newTitle.trim();
-            if (!title || createPlaylist.isPending) return;
+            if (!title) return;
+            onDone();
             createPlaylist.mutate(
               { title, sharing: newSharing, trackIds },
               {
-                onSuccess: () => {
-                  toast(`Created “${title}”`);
-                  onDone();
-                },
                 onError: (err) => {
                   const msg = err instanceof Error && err.message.trim() ? err.message : 'Couldn’t create SoundCloud playlist';
                   toast(msg);
@@ -215,7 +217,7 @@ function SoundCloudPlaylistChoices({
             />
             <button
               type="submit"
-              disabled={!newTitle.trim() || createPlaylist.isPending}
+              disabled={!newTitle.trim()}
               className="rounded-[7px] bg-key px-2.5 py-1 type-caption-1 font-semibold text-white disabled:opacity-40"
             >
               Add
@@ -264,27 +266,51 @@ function SoundCloudPlaylistChoices({
           No owned playlists yet
         </MenuItem>
       )}
-      {editable.map((pl) => (
-        <MenuItem
-          key={pl.id}
-          onSelect={() => {
-            updateTracks.mutate(
-              { playlistId: pl.id, addTrackIds: trackIds },
-              {
-                onSuccess: () =>
-                  toast(count > 1 ? `Added ${count} tracks to ${pl.title}` : `Added to ${pl.title}`),
-                onError: (err) => {
-                  const msg = err instanceof Error && err.message.trim() ? err.message : `Couldn’t add to ${pl.title}`;
-                  toast(msg);
+      {editable.map((pl) => {
+        const cachedDetail = queryClient.getQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(pl.id));
+        const metaTracks = cachedDetail?.tracks ?? pl.tracks ?? getSoundCloudPlaylistMeta(pl.id)?.tracks ?? null;
+        const memberSet = new Set(metaTracks?.map((t) => t.id) ?? []);
+        const missingTrackIds = trackIds.filter((tid) => {
+          const guarded = isTrackGuardedInPlaylist(pl.id, tid);
+          if (guarded === true) return false;
+          if (guarded === false) return true;
+          return !memberSet.has(tid);
+        });
+        const allPresent = trackIds.length > 0 && missingTrackIds.length === 0;
+        const isTemp = isTempSoundCloudPlaylistId(pl.id);
+        const displayCount = cachedDetail?.tracks?.length ?? pl.trackCount;
+        return (
+          <MenuItem
+            key={pl.id}
+            checked={allPresent}
+            disabled={isTemp}
+            trailing={
+              <span className="type-caption-1 tabular-nums text-tertiary">
+                {displayCount}
+              </span>
+            }
+            onSelect={() => {
+              if (allPresent) {
+                toast(count > 1 ? `All tracks already in ${pl.title}` : `Already in ${pl.title}`);
+                onDone();
+                return;
+              }
+              onDone();
+              updateTracks.mutate(
+                { playlistId: pl.id, addTrackIds: missingTrackIds },
+                {
+                  onError: (err) => {
+                    const msg = err instanceof Error && err.message.trim() ? err.message : `Couldn’t add to ${pl.title}`;
+                    toast(msg);
+                  },
                 },
-              },
-            );
-            onDone();
-          }}
-        >
-          {pl.title}
-        </MenuItem>
-      ))}
+              );
+            }}
+          >
+            {pl.title}
+          </MenuItem>
+        );
+      })}
     </>
   );
 }
@@ -583,7 +609,7 @@ function SoundCloudQuickActionsGroup({ track }: { track: Track }) {
           icon={<Heart size={19} strokeWidth={2.1} className={liked ? 'fill-[#ff5500] text-[#ff5500]' : undefined} />}
           label={libraryKnown ? (liked ? 'Liked' : 'Like') : 'Like…'}
           active={liked}
-          disabled={!libraryKnown || setLike.isPending}
+          disabled={!libraryKnown}
           onSelect={() =>
             setLike.mutate(
               { trackId: scId, liked: !liked },
@@ -602,7 +628,7 @@ function SoundCloudQuickActionsGroup({ track }: { track: Track }) {
           icon={<Repeat2 size={20} strokeWidth={2.2} />}
           label={libraryKnown ? (reposted ? 'Reposted' : 'Repost') : 'Repost…'}
           active={reposted}
-          disabled={!libraryKnown || setRepost.isPending}
+          disabled={!libraryKnown}
           onSelect={() =>
             setRepost.mutate(
               { trackId: scId, reposted: !reposted },

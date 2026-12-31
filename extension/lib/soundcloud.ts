@@ -1299,33 +1299,115 @@ interface RawActivityEntry {
   playlist?: RawPlaylist | null;
 }
 
+type StreamActivityActor = {
+  id: string | null;
+  name: string;
+};
+
 type StreamActivityMeta = {
   kind: 'upload' | 'repost';
   by: string | null;
   byId: string | null;
   byList?: string[];
+  byActors?: StreamActivityActor[];
   at: string | null;
 };
 
+function activityTimeMs(at: string | null | undefined): number {
+  if (!at) return 0;
+  const ms = Date.parse(at);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function appendUniqueActor(
+  actors: StreamActivityActor[],
+  names: string[],
+  candidate: StreamActivityActor,
+): void {
+  const name = candidate.name.trim();
+  if (!name) return;
+  const id = candidate.id?.trim() || null;
+  const exists = actors.some((existing) =>
+    id && existing.id ? existing.id === id : existing.name.toLowerCase() === name.toLowerCase(),
+  );
+  if (!exists) {
+    actors.push({ id, name });
+  }
+  if (!names.some((existing) => existing.toLowerCase() === name.toLowerCase())) {
+    names.push(name);
+  }
+}
+
+function actorsFromMeta(meta: StreamActivityMeta): StreamActivityActor[] {
+  if (meta.byActors && meta.byActors.length > 0) return meta.byActors.map((a) => ({ id: a.id || null, name: a.name }));
+  if (meta.kind === 'repost' && meta.byList && meta.byList.length > 0) {
+    return meta.byList.map((name, idx) => ({ id: idx === 0 ? meta.byId || null : null, name }));
+  }
+  if (meta.kind === 'repost' && meta.by) return [{ id: meta.byId || null, name: meta.by }];
+  return [];
+}
+
 function mergeActivityMeta(prev: StreamActivityMeta | undefined, next: StreamActivityMeta): StreamActivityMeta {
   if (!prev) {
-    return next.kind === 'repost' && next.by ? { ...next, byList: [next.by] } : next;
+    if (next.kind === 'repost' && next.by) {
+      const actors = [{ id: next.byId || null, name: next.by }];
+      return { ...next, byList: [next.by], byActors: actors };
+    }
+    return next;
   }
-  const mergedReposters = [...(prev.byList ?? (prev.kind === 'repost' && prev.by ? [prev.by] : []))];
-  if (next.kind === 'repost' && next.by) {
-    const exists = mergedReposters.some((name) => name.toLowerCase() === next.by!.toLowerCase());
-    if (!exists) mergedReposters.push(next.by);
-  }
+  const mergedActors: StreamActivityActor[] = [];
+  const mergedReposters: string[] = [];
+  for (const a of actorsFromMeta(prev)) appendUniqueActor(mergedActors, mergedReposters, a);
+  for (const a of actorsFromMeta(next)) appendUniqueActor(mergedActors, mergedReposters, a);
+  const extra =
+    mergedReposters.length > 0
+      ? { byList: mergedReposters, byActors: mergedActors }
+      : {};
   if (next.kind === 'upload' && prev.kind === 'repost') {
-    return mergedReposters.length > 0 ? { ...next, byList: mergedReposters } : next;
+    return { ...next, ...extra };
   }
   if (prev.kind === 'upload') {
-    return mergedReposters.length > 0 ? { ...prev, byList: mergedReposters } : prev;
+    return { ...prev, ...extra };
   }
-  // Both are reposts: keep newest actor as `by`/`byId`/`at`, preserve all unique reposters in `byList`.
+  // Both are reposts: keep the newer repost timestamp's actor as `by`/`byId`/`at`.
+  const winner = activityTimeMs(next.at) > activityTimeMs(prev.at) ? next : prev;
+  return {
+    ...winner,
+    ...extra,
+  };
+}
+
+function mergeFreshTrack(prev: SoundCloudTrack, next: SoundCloudTrack): SoundCloudTrack {
+  const prevMod = activityTimeMs(prev.lastModified);
+  const nextMod = activityTimeMs(next.lastModified);
+  const newer = nextMod > prevMod ? next : prev;
+  const older = newer === next ? prev : next;
+  return {
+    ...older,
+    ...newer,
+    artworkUrl: newer.artworkUrl ?? older.artworkUrl,
+    artistAvatarUrl: newer.artistAvatarUrl ?? older.artistAvatarUrl,
+    durationSec: newer.durationSec ?? older.durationSec,
+    playbackCount: newer.playbackCount ?? older.playbackCount,
+    likesCount: newer.likesCount ?? older.likesCount,
+    repostsCount: newer.repostsCount ?? older.repostsCount,
+    commentCount: newer.commentCount ?? older.commentCount,
+    publisherMetadata: newer.publisherMetadata ?? older.publisherMetadata,
+    waveformUrl: newer.waveformUrl ?? older.waveformUrl,
+  };
+}
+
+function mergeFreshPlaylist(prev: SoundCloudPlaylist, next: SoundCloudPlaylist): SoundCloudPlaylist {
   return {
     ...prev,
-    ...(mergedReposters.length > 0 ? { byList: mergedReposters } : {}),
+    ...next,
+    artworkUrl: next.artworkUrl ?? prev.artworkUrl,
+    trackCount: next.trackCount || prev.trackCount,
+    likesCount: next.likesCount ?? prev.likesCount,
+    repostsCount: next.repostsCount ?? prev.repostsCount,
+    releaseDate: next.releaseDate ?? prev.releaseDate,
+    setType: next.setType ?? prev.setType,
+    description: next.description ?? prev.description,
   };
 }
 
@@ -1335,8 +1417,8 @@ function collectActivity(entries: RawActivityEntry[] | undefined): {
   trackActivity: Record<string, StreamActivityMeta>;
   playlistActivity: Record<string, StreamActivityMeta>;
 } {
-  const seenTracks = new Set<string>();
-  const seenPlaylists = new Set<string>();
+  const trackIdx = new Map<string, number>();
+  const playlistIdx = new Map<string, number>();
   const tracks: SoundCloudTrack[] = [];
   const playlists: SoundCloudPlaylist[] = [];
   const trackActivity: Record<string, StreamActivityMeta> = {};
@@ -1353,9 +1435,12 @@ function collectActivity(entries: RawActivityEntry[] | undefined): {
     const rawTrack = entry.track ?? (entry.kind === 'track' ? (entry as RawTrack) : null);
     const track = mapTrack(rawTrack);
     if (track) {
-      if (!seenTracks.has(track.id)) {
-        seenTracks.add(track.id);
+      const existing = trackIdx.get(track.id);
+      if (existing === undefined) {
+        trackIdx.set(track.id, tracks.length);
         tracks.push(track);
+      } else {
+        tracks[existing] = mergeFreshTrack(tracks[existing]!, track);
       }
       trackActivity[track.id] = mergeActivityMeta(trackActivity[track.id], meta);
     }
@@ -1364,9 +1449,12 @@ function collectActivity(entries: RawActivityEntry[] | undefined): {
       (entry.kind === 'playlist' || entry.kind === 'system-playlist' ? (entry as RawPlaylist) : null);
     const pl = mapPlaylist(rawPl, false);
     if (pl) {
-      if (!seenPlaylists.has(pl.id)) {
-        seenPlaylists.add(pl.id);
+      const existing = playlistIdx.get(pl.id);
+      if (existing === undefined) {
+        playlistIdx.set(pl.id, playlists.length);
         playlists.push(pl);
+      } else {
+        playlists[existing] = mergeFreshPlaylist(playlists[existing]!, pl);
       }
       playlistActivity[pl.id] = mergeActivityMeta(playlistActivity[pl.id], meta);
     }
@@ -1678,10 +1766,11 @@ export async function libraryState(refresh = false): Promise<SoundCloudLibrarySt
     return cachedLibraryState.value;
   }
 
-  const fetchIds = async (path: string, limit = 200): Promise<string[]> => {
+  const fetchIdsWithMeta = async (path: string, limit = 200): Promise<{ ids: string[]; truncated: boolean }> => {
     const out: string[] = [];
     const seenHrefs = new Set<string>();
     let nextUrl: string | null = path;
+    let truncated = false;
     for (let page = 0; page < 25 && nextUrl; page++) {
       const currentCursor = page === 0 ? null : nextUrl;
       const res: { collection?: (string | number)[]; next_href?: string | null } = await apiGet<{
@@ -1689,6 +1778,7 @@ export async function libraryState(refresh = false): Promise<SoundCloudLibrarySt
         next_href?: string | null;
       }>(nextUrl, page === 0 ? { limit, linked_partitioning: 1 } : {}, true).catch((err) => {
         if (page === 0 || err instanceof SoundCloudChallengeError) throw err;
+        truncated = true;
         return { collection: [] as (string | number)[] };
       });
       const items = res.collection ?? [];
@@ -1697,12 +1787,17 @@ export async function libraryState(refresh = false): Promise<SoundCloudLibrarySt
         if (s) out.push(s);
       }
       const candidate = nextApiCursor(items, res.next_href, currentCursor);
-      if (!candidate || seenHrefs.has(candidate)) break;
+      if (!candidate || seenHrefs.has(candidate)) {
+        nextUrl = null;
+        break;
+      }
+      if (page === 24) truncated = true;
       seenHrefs.add(candidate);
       nextUrl = candidate;
     }
-    return [...new Set(out)];
+    return { ids: [...new Set(out)], truncated };
   };
+  const fetchIds = async (path: string, limit = 200): Promise<string[]> => (await fetchIdsWithMeta(path, limit)).ids;
 
   const ownedErrors: unknown[] = [];
   const captureOwned = async <T,>(promise: Promise<T>): Promise<T> => {
@@ -1721,7 +1816,7 @@ export async function libraryState(refresh = false): Promise<SoundCloudLibrarySt
     regularLikedPlaylistIds,
     systemLikedPlaylistUrns,
     repostedPlaylistIds,
-    followingIds,
+    followingRes,
     ownedPlaylists,
     libraryItems,
   ] = await Promise.all([
@@ -1730,10 +1825,11 @@ export async function libraryState(refresh = false): Promise<SoundCloudLibrarySt
     fetchIds('/me/playlist_likes/ids'),
     fetchIds('/me/system_playlist_likes/urns'),
     fetchIds('/me/playlist_reposts/ids', 200),
-    fetchIds(`/users/${encodeURIComponent(userId)}/followings/ids`),
+    fetchIdsWithMeta(`/users/${encodeURIComponent(userId)}/followings/ids`),
     captureOwned(fetchPaged<RawPlaylist>(`/users/${encodeURIComponent(userId)}/playlists`, { limit: 200 }, true, 10)),
     captureOwned(fetchPaged<{ playlist?: RawPlaylist }>('/me/library/all', { limit: 200 }, true, 5)),
   ]);
+  const followingIds = followingRes.ids;
   if (ownedErrors.length === 2) {
     throw ownedErrors[0];
   }
@@ -1757,6 +1853,7 @@ export async function libraryState(refresh = false): Promise<SoundCloudLibrarySt
     repostedPlaylistIds,
     followingIds,
     ownedPlaylistIds,
+    ...(followingRes.truncated ? { followingTruncated: true } : {}),
   };
   cachedLibraryState = { value: state, fetchedAt: Date.now(), userId };
   return state;
@@ -1879,9 +1976,19 @@ export async function streamFeed(
   limit = 35,
   cursor?: string | null,
 ): Promise<SoundCloudStreamFeedResult> {
-  const auth = await authState().catch(() => null);
-  if (!auth?.signedIn || !auth.user) return { tracks: [], playlists: [], nextHref: null };
-  const safeCursor = normalizeApiCursor(cursor);
+  const auth = await authState();
+  if (!auth.signedIn || !auth.user) {
+    if (auth.problem) throw new SoundCloudAuthError(auth.problem);
+    return { tracks: [], playlists: [], nextHref: null };
+  }
+  if (auth.problem && /session expired/i.test(auth.problem)) {
+    throw new SoundCloudAuthError(auth.problem);
+  }
+  const hasCursor = typeof cursor === 'string' && cursor.trim().length > 0;
+  const safeCursor = hasCursor ? normalizeApiCursor(cursor) : null;
+  if (hasCursor && !safeCursor) {
+    throw new Error('Invalid SoundCloud Stream pagination cursor');
+  }
   const path = safeCursor ?? '/stream';
   const params = safeCursor ? {} : { limit, linked_partitioning: 1 };
   const res = await apiGet<{ collection?: RawActivityEntry[]; next_href?: string | null }>(path, params, true);

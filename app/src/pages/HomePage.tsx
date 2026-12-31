@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router';
 import { useAddons } from '@/addons/store';
 import { PageHeader } from '@/components/PageHeader';
@@ -6,12 +6,14 @@ import { CatalogSwitcher } from '@/components/music/CatalogSwitcher';
 import { Shelves, TrackShelf } from '@/components/music/ShelfView';
 import { SoundCloudAccountBanner } from '@/components/music/SoundCloudAccountBanner';
 import { SoundCloudFollowingCards } from '@/components/music/SoundCloudFollowingCards';
+import { FollowingGridSkeleton, StreamInlineAlert } from '@/components/music/soundCloudStreamShared';
 import { EmptyState, LoadError, LoadMoreError, LoadMoreFooter, NeedsExtension } from '@/components/music/States';
 import { useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
 import type { Shelf, Track } from '@/data/music/types';
 import {
   collectSoundCloudStream,
   filterVisibleSoundCloudTracks,
+  SOUNDCLOUD_STREAM_SOURCE,
   soundCloudPlaylistToMusicItem,
   soundCloudTrackToTrack,
 } from '@/data/soundcloud/api';
@@ -25,7 +27,7 @@ import {
   useSoundCloudSelections,
 } from '@/data/soundcloud/queries';
 import { useExtension } from '@/extension/useExtension';
-import { useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
+import { useSoundCloudAuth, useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
 import { HomeSkeleton } from '@/skeletons/PageSkeletons';
 import { ShelfSkeleton } from '@/skeletons/ShelfSkeleton';
 import { useEffectiveCatalogSource } from '@/state/catalog';
@@ -48,6 +50,7 @@ function useRecentlyPlayed(): Track[] {
 
 function SoundCloudHomeFeed() {
   const extension = useExtension();
+  const scAuth = useSoundCloudAuth();
   const scSignedIn = useSoundCloudSignedIn();
   const hidePreviews = useAddons((s) => s.hideSoundCloudPreviews);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -86,8 +89,11 @@ function SoundCloudHomeFeed() {
   const electronicCharts = useSoundCloudCharts('top', 'soundcloud:genres:electronic', 24, chip === 'all' || chip === 'trending');
   const hiphopCharts = useSoundCloudCharts('top', 'soundcloud:genres:hiphoprap', 24, chip === 'all' || chip === 'trending');
 
-  const streamPages = stream.data?.pages ?? [];
-  const { tracks: allStreamTracks, playlists: allStreamPlaylists } = collectSoundCloudStream(streamPages, hidePreviews);
+  const streamPages = stream.data?.pages;
+  const { tracks: allStreamTracks, playlists: allStreamPlaylists } = useMemo(
+    () => collectSoundCloudStream(streamPages ?? [], hidePreviews),
+    [streamPages, hidePreviews],
+  );
 
   const seenTrendingTracks = new Set<string>();
   const allTrendingTracks = filterVisibleSoundCloudTracks(
@@ -115,7 +121,11 @@ function SoundCloudHomeFeed() {
   }
 
   const chipBar = (
-    <div className="mx-(--body-gutter) mt-4 mb-2 flex items-center gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div
+      role="group"
+      aria-label="Home feed filter"
+      className="mx-(--body-gutter) mt-4 mb-2 flex items-center gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+    >
       {SOUNDCLOUD_HOME_CHIPS.map((c) => {
         const active = chip === c.id;
         return (
@@ -138,18 +148,33 @@ function SoundCloudHomeFeed() {
   );
 
   if (chip === 'following') {
+    const sessionExpired = Boolean(
+      (scAuth.state === 'ready' && scAuth.auth.problem && /session expired/i.test(scAuth.auth.problem)) ||
+        (stream.error instanceof Error && /session expired/i.test(stream.error.message)),
+    );
     return (
       <>
         <PageHeader title="Home" right={<CatalogSwitcher className="sm:hidden" />} />
         {chipBar}
-        {!scSignedIn ? (
+        {scAuth.state === 'checking' ? (
+          <FollowingGridSkeleton />
+        ) : scAuth.state === 'unavailable' ? (
+          <EmptyState title="Update the extension" detail="This version of the BitChord extension doesn’t include SoundCloud yet." />
+        ) : !scSignedIn ? (
           <div className="mt-4">
             <SoundCloudAccountBanner />
           </div>
         ) : stream.isError && !stream.data ? (
-          <LoadError error={stream.error} onRetry={() => void stream.refetch()} />
+          <>
+            {sessionExpired && (
+              <div className="mt-4">
+                <SoundCloudAccountBanner />
+              </div>
+            )}
+            <LoadError error={stream.error} onRetry={() => void stream.refetch()} />
+          </>
         ) : !stream.data ? (
-          <ShelfSkeleton kind="square" />
+          <FollowingGridSkeleton />
         ) : (
           <SoundCloudFollowingCards stream={stream} />
         )}
@@ -291,7 +316,11 @@ function SoundCloudHomeFeed() {
   }
 
   const recentTracks = (history.data ?? []).slice(0, 20).map((t, i) => soundCloudTrackToTrack(t, i + 1));
-  const streamTracks = allStreamTracks.map((t, i) => soundCloudTrackToTrack(t, i + 1));
+  const recentIds = new Set(recentTracks.map((t) => t.videoId));
+  // Avoid duplicating songs already shown right above in Recently Played.
+  const streamTracks = allStreamTracks
+    .map((t, i) => soundCloudTrackToTrack(t, i + 1))
+    .filter((t) => !recentIds.has(t.videoId));
   const streamPlaylists = allStreamPlaylists.map(soundCloudPlaylistToMusicItem);
   const topTracks = filterVisibleSoundCloudTracks(topAll.data?.tracks ?? [], hidePreviews).map((t, i) =>
     soundCloudTrackToTrack(t, i + 1),
@@ -337,12 +366,22 @@ function SoundCloudHomeFeed() {
               source={{ title: RECENT_TITLE, type: 'home' }}
             />
           )}
+          {scSignedIn && stream.isError && !stream.data && (
+            <div className="mx-(--body-gutter) mt-6">
+              <StreamInlineAlert
+                message={`Couldn’t load Stream · Following: ${stream.error instanceof Error ? stream.error.message : String(stream.error)}`}
+                onRetry={() => void stream.refetch()}
+                retrying={stream.isFetching}
+              />
+            </div>
+          )}
+          {scSignedIn && !stream.data && !stream.isError && <ShelfSkeleton kind="tracks" />}
           {scSignedIn && streamTracks.length > 0 && (
             <TrackShelf
               title="Stream · Following"
-              to="/library/made-for-you"
+              to="/soundcloud/stream"
               tracks={streamTracks}
-              source={{ title: 'SoundCloud Stream', type: 'home' }}
+              source={SOUNDCLOUD_STREAM_SOURCE}
             />
           )}
           {scSignedIn && streamPlaylists.length > 0 && (

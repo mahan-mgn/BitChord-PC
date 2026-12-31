@@ -72,7 +72,8 @@ export function resolveScrollTopForNavigation({
 }): number {
   const wantsRestore =
     navigationType === NavigationType.Pop ||
-    Boolean((restoreState as { restoreScroll?: boolean } | null)?.restoreScroll);
+    Boolean((restoreState as { restoreScroll?: boolean; preserveScroll?: boolean } | null)?.restoreScroll) ||
+    Boolean((restoreState as { preserveScroll?: boolean } | null)?.preserveScroll);
   if (!wantsRestore) return 0;
   return savedScrollByKey.get(key) ?? 0;
 }
@@ -126,6 +127,13 @@ export function useRouteMemoryAndScroll(
     const el = scrollRef.current;
     committedKeyRef.current = key;
     if (!el) return;
+
+    // Filter/tab URL updates keep the user's current scroll position without jumping to top.
+    if (Boolean((location.state as { preserveScroll?: boolean } | null)?.preserveScroll)) {
+      restoringRef.current = false;
+      saveRouteScroll(key, el.scrollTop);
+      return;
+    }
 
     const target = resolveScrollTopForNavigation({
       key,

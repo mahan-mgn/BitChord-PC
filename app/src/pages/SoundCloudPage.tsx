@@ -10,15 +10,16 @@ import type { MusicItem, Shelf } from '@/data/music/types';
 import {
   collectSoundCloudStream,
   filterVisibleSoundCloudTracks,
+  SOUNDCLOUD_STREAM_SOURCE,
   soundCloudPlaylistToMusicItem,
   soundCloudTrackToTrack,
 } from '@/data/soundcloud/api';
 import { soundCloudCategoryGroups } from '@/data/soundcloud/catalog';
 import {
+  useInfiniteSoundCloudStreamFeed,
   useSoundCloudCharts,
   useSoundCloudPlaylists,
   useSoundCloudSelections,
-  useSoundCloudStreamFeed,
 } from '@/data/soundcloud/queries';
 import { useExtension } from '@/extension/useExtension';
 import { useSoundCloudAuth } from '@/extension/useSoundCloudAuth';
@@ -31,7 +32,7 @@ export default function SoundCloudPage() {
   const hidePreviews = useAddons((s) => s.hideSoundCloudPreviews);
   const auth = useSoundCloudAuth();
   const playlists = useSoundCloudPlaylists();
-  const stream = useSoundCloudStreamFeed();
+  const stream = useInfiniteSoundCloudStreamFeed(35);
   const topCharts = useSoundCloudCharts('top', 'soundcloud:genres:all-music', 24);
   const selections = useSoundCloudSelections();
 
@@ -47,7 +48,7 @@ export default function SoundCloudPage() {
   }
 
   const playlistItems: MusicItem[] = (playlists.data ?? []).map(soundCloudPlaylistToMusicItem);
-  const streamTracks = collectSoundCloudStream(stream.data ? [stream.data] : [], hidePreviews).tracks
+  const streamTracks = collectSoundCloudStream(stream.data?.pages ?? [], hidePreviews).tracks
     .slice(0, 20)
     .map((t, i) => soundCloudTrackToTrack(t, i + 1));
   const chartTracks = filterVisibleSoundCloudTracks(topCharts.data?.tracks ?? [], hidePreviews)
@@ -73,7 +74,7 @@ export default function SoundCloudPage() {
           title="Stream · Following"
           to="/soundcloud/stream"
           tracks={streamTracks}
-          source={{ title: 'SoundCloud Stream', type: 'home' }}
+          source={SOUNDCLOUD_STREAM_SOURCE}
         />
       )}
       {auth.auth.signedIn && playlistItems.length > 0 && (

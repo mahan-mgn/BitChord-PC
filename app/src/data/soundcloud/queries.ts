@@ -1,9 +1,12 @@
 import type {
   SoundCloudAuthState,
+  SoundCloudChartsResult,
   SoundCloudCommentsResult,
   SoundCloudLibraryState,
   SoundCloudPlaylist,
   SoundCloudSearchKind,
+  SoundCloudSearchResults,
+  SoundCloudSelection,
   SoundCloudStreamFeedResult,
   SoundCloudTrack,
   SoundCloudUser,
@@ -40,12 +43,13 @@ import {
   fetchSoundCloudUserSummary,
   fetchSoundCloudUserFollowings,
   fetchSoundCloudWaveform,
+  forgetSoundCloudPlaylistMeta,
   getSoundCloudPlaylistMeta,
   getSoundCloudTrackMeta,
   isSoundCloudUrl,
-  markSoundCloudPlaylistDeleted,
   postSoundCloudComment,
   rememberSoundCloudPlaylist,
+  rememberSoundCloudTrack,
   renameSoundCloudPlaylist,
   resolveSoundCloudUrl,
   searchSoundCloud,
@@ -57,6 +61,49 @@ import {
   soundCloudTrackKey,
   updateSoundCloudPlaylistTracks,
 } from './api';
+import {
+  applySelfRepostToStreamItem,
+  beginFollowGuard,
+  beginPlaylistLikeGuard,
+  beginPlaylistMetaGuard,
+  beginPlaylistRepostGuard,
+  beginTrackLikeGuard,
+  beginTrackRepostGuard,
+  confirmDeletedPlaylistGuard,
+  confirmFollowGuard,
+  confirmPlaylistLikeGuard,
+  confirmPlaylistMetaGuard,
+  confirmPlaylistRepostGuard,
+  confirmPlaylistTracksGuard,
+  confirmTrackLikeGuard,
+  confirmTrackRepostGuard,
+  createTempSoundCloudPlaylistId,
+  isTempSoundCloudPlaylistId,
+  markDeletedPlaylistGuard,
+  nextSoundCloudMutationSeq,
+  reconcileTempPlaylist,
+  registerPendingTempPlaylist,
+  releaseDeletedPlaylistGuard,
+  releaseFollowGuard,
+  releasePendingTempPlaylist,
+  releasePlaylistLikeGuard,
+  releasePlaylistMetaGuard,
+  releasePlaylistRepostGuard,
+  releasePlaylistTracksGuard,
+  releaseTrackLikeGuard,
+  releaseTrackRepostGuard,
+  updatePlaylistTracksGuard,
+} from './mutationGuards';
+
+export {
+  createTempSoundCloudPlaylistId,
+  getPlaylistTracksGuard,
+  isTempSoundCloudPlaylistId,
+  isTrackGuardedInPlaylist,
+  resolveTempSoundCloudPlaylistId,
+  useResolvedTempSoundCloudPlaylistId,
+  useTempSoundCloudPlaylistFailed,
+} from './mutationGuards';
 
 const EMPTY_LIBRARY_STATE: SoundCloudLibraryState = {
   likedTrackIds: [],
@@ -107,7 +154,7 @@ export function soundCloudPlaylistQuery(id: string) {
     queryKey: soundCloudKeys.playlist(id),
     queryFn: () => fetchSoundCloudPlaylist(id),
     staleTime: 5 * 60_000,
-    enabled: Boolean(id),
+    enabled: Boolean(id) && !isTempSoundCloudPlaylistId(id),
     retry: (count, error) => {
       if (error instanceof Error && /SoundCloud API HTTP 40[04]\b/i.test(error.message)) return false;
       return count < 2;
@@ -166,7 +213,7 @@ export function useSoundCloudPlaylist(id: string) {
   const available = useSoundCloudAvailable();
   return useQuery({
     ...soundCloudPlaylistQuery(id),
-    enabled: available && Boolean(id),
+    enabled: available && Boolean(id) && !isTempSoundCloudPlaylistId(id),
   });
 }
 
@@ -317,7 +364,12 @@ export function useInfiniteSoundCloudStreamFeed(limit = 35, enabled = true) {
     queryKey: soundCloudKeys.streamFeedInfinite(limit),
     queryFn: ({ pageParam }) => fetchSoundCloudStreamFeed(limit, pageParam),
     initialPageParam: null as string | null,
-    getNextPageParam: (lastPage) => lastPage.nextHref ?? undefined,
+    getNextPageParam: (lastPage, _allPages, lastPageParam, allPageParams) => {
+      const next = lastPage.nextHref ?? undefined;
+      if (!next) return undefined;
+      if (next === lastPageParam || allPageParams.includes(next)) return undefined;
+      return next;
+    },
     enabled: signedIn && enabled,
     staleTime: 2 * 60_000,
   });
@@ -500,27 +552,14 @@ export function usePostSoundCloudComment() {
 }
 
 type UserProfileData = Awaited<ReturnType<typeof fetchSoundCloudUser>>;
-type QuerySnapshot = Array<[readonly unknown[], unknown]>;
+
+function currentSoundCloudUser(): { id: string | null; name: string | null; handle: string | null } {
+  const user = queryClient.getQueryData<SoundCloudAuthState>(['soundcloud', 'auth'])?.user;
+  return { id: user?.id ?? null, name: user?.name ?? null, handle: user?.handle ?? null };
+}
 
 function currentSoundCloudUserId(): string | null {
-  return queryClient.getQueryData<SoundCloudAuthState>(['soundcloud', 'auth'])?.user?.id ?? null;
-}
-
-function snapshotQueries(prefixes: ReadonlyArray<readonly unknown[]>): QuerySnapshot {
-  const out: QuerySnapshot = [];
-  for (const queryKey of prefixes) {
-    for (const [key, data] of queryClient.getQueriesData({ queryKey })) {
-      out.push([key, data]);
-    }
-  }
-  return out;
-}
-
-function restoreSnapshots(snapshot: QuerySnapshot | undefined): void {
-  if (!snapshot) return;
-  for (const [key, data] of snapshot) {
-    queryClient.setQueryData(key, data);
-  }
+  return currentSoundCloudUser().id;
 }
 
 function cancelQueries(prefixes: ReadonlyArray<readonly unknown[]>): void {
@@ -544,7 +583,14 @@ function prependUnique<T extends { id: string }>(items: T[], item: T): T[] {
 }
 
 function removeById<T extends { id: string }>(items: T[], id: string): T[] {
+  if (!items.some((x) => x.id === id)) return items;
   return items.filter((x) => x.id !== id);
+}
+
+function insertAtIndexUnique<T extends { id: string }>(items: T[], item: T, index: number): T[] {
+  const without = items.filter((x) => x.id !== item.id);
+  const clamped = Math.max(0, Math.min(index, without.length));
+  return [...without.slice(0, clamped), item, ...without.slice(clamped)];
 }
 
 /** Inserts a playlist right after the pinned `likes` virtual entry when present. */
@@ -557,6 +603,28 @@ function upsertPlaylistEntry(list: SoundCloudPlaylist[], entry: SoundCloudPlayli
   return [entry, ...without];
 }
 
+function replacePlaylistId(list: SoundCloudPlaylist[], oldId: string, next: SoundCloudPlaylist): SoundCloudPlaylist[] {
+  const withoutNext = list.filter((p) => p.id !== next.id);
+  const idx = withoutNext.findIndex((p) => p.id === oldId);
+  if (idx < 0) return upsertPlaylistEntry(withoutNext, next);
+  return [...withoutNext.slice(0, idx), next, ...withoutNext.slice(idx + 1)];
+}
+
+function patchTrackList(
+  list: SoundCloudTrack[],
+  trackId: string,
+  patch: (t: SoundCloudTrack) => SoundCloudTrack,
+): SoundCloudTrack[] {
+  let changed = false;
+  const next = list.map((t) => {
+    if (t.id !== trackId) return t;
+    const patched = patch(t);
+    if (patched !== t) changed = true;
+    return patched;
+  });
+  return changed ? next : list;
+}
+
 function patchPlaylistSummary(
   list: SoundCloudPlaylist[],
   playlistId: string,
@@ -565,8 +633,9 @@ function patchPlaylistSummary(
   let changed = false;
   const next = list.map((pl) => {
     if (pl.id !== playlistId) return pl;
-    changed = true;
-    return patch(pl);
+    const patched = patch(pl);
+    if (patched !== pl) changed = true;
+    return patched;
   });
   return changed ? next : list;
 }
@@ -577,13 +646,302 @@ function updateMyProfile(updater: (prev: UserProfileData) => UserProfileData): v
   queryClient.setQueryData<UserProfileData>(soundCloudKeys.user(myId), (prev) => (prev ? updater(prev) : prev));
 }
 
-function updateLikedTracksCaches(trackId: string, liked: boolean, trackMeta: SoundCloudTrack | null): void {
+function findCachedSoundCloudTrack(trackId: string): SoundCloudTrack | null {
+  const direct = queryClient.getQueryData<SoundCloudTrack>(soundCloudKeys.trackDetails(trackId));
+  if (direct) return direct;
+  const meta = getSoundCloudTrackMeta(soundCloudTrackKey(trackId));
+  if (meta) return meta;
+
+  const streamSingle = queryClient.getQueryData<SoundCloudStreamFeedResult>(soundCloudKeys.streamFeed);
+  const fromStream = streamSingle?.tracks.find((t) => t.id === trackId);
+  if (fromStream) return fromStream;
+
+  for (const [, data] of queryClient.getQueriesData<InfiniteData<SoundCloudStreamFeedResult>>({
+    queryKey: ['soundcloud', 'library', 'streamFeed', 'infinite'],
+  })) {
+    for (const page of data?.pages ?? []) {
+      const found = page.tracks.find((t) => t.id === trackId);
+      if (found) return found;
+    }
+  }
+
+  for (const [, data] of queryClient.getQueriesData<InfiniteData<SoundCloudStreamFeedResult>>({
+    queryKey: ['soundcloud', 'library', 'reposts', 'infinite'],
+  })) {
+    for (const page of data?.pages ?? []) {
+      const found = page.tracks.find((t) => t.id === trackId);
+      if (found) return found;
+    }
+  }
+
+  const reposts = queryClient.getQueryData<SoundCloudStreamFeedResult>(soundCloudKeys.reposts);
+  const fromReposts = reposts?.tracks.find((t) => t.id === trackId);
+  if (fromReposts) return fromReposts;
+
+  const history = queryClient.getQueryData<SoundCloudTrack[]>(soundCloudKeys.history);
+  const fromHistory = history?.find((t) => t.id === trackId);
+  if (fromHistory) return fromHistory;
+
+  for (const [, data] of queryClient.getQueriesData<SoundCloudChartsResult>({
+    queryKey: ['soundcloud', 'charts'],
+  })) {
+    const found = data?.tracks?.find((t) => t.id === trackId);
+    if (found) return found;
+  }
+  for (const [, data] of queryClient.getQueriesData<InfiniteData<SoundCloudChartsResult>>({
+    queryKey: ['soundcloud', 'charts', 'infinite'],
+  })) {
+    for (const page of data?.pages ?? []) {
+      const found = page.tracks?.find((t) => t.id === trackId);
+      if (found) return found;
+    }
+  }
+
+  for (const [, data] of queryClient.getQueriesData<SoundCloudSearchResults>({
+    queryKey: ['soundcloud', 'search'],
+  })) {
+    const found = data?.tracks?.find((t) => t.id === trackId);
+    if (found) return found;
+  }
+
+  for (const [, data] of queryClient.getQueriesData<SoundCloudTrack[]>({
+    queryKey: ['soundcloud', 'related'],
+  })) {
+    const found = data?.find((t) => t.id === trackId);
+    if (found) return found;
+  }
+
+  for (const [, data] of queryClient.getQueriesData<SoundCloudPlaylist>({
+    queryKey: ['soundcloud', 'playlist'],
+  })) {
+    const found = data?.tracks?.find((t) => t.id === trackId);
+    if (found) return found;
+  }
+
+  for (const [, data] of queryClient.getQueriesData<InfiniteData<SoundCloudPlaylist>>({
+    queryKey: ['soundcloud', 'library', 'likedTracks'],
+  })) {
+    for (const page of data?.pages ?? []) {
+      const found = page.tracks?.find((t) => t.id === trackId);
+      if (found) return found;
+    }
+  }
+
+  for (const [, data] of queryClient.getQueriesData<UserProfileData>({
+    queryKey: ['soundcloud', 'user'],
+  })) {
+    if (!data) continue;
+    const found =
+      data.tracks?.find((t) => t.id === trackId) ??
+      data.topTracks?.find((t) => t.id === trackId) ??
+      data.likes?.find((t) => t.id === trackId) ??
+      data.reposts?.find((t) => t.id === trackId);
+    if (found) return found;
+  }
+
+  return null;
+}
+
+function findCachedSoundCloudPlaylist(playlistId: string): SoundCloudPlaylist | null {
+  const direct = queryClient.getQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(playlistId));
+  if (direct) return direct;
+  const fromList = queryClient.getQueryData<SoundCloudPlaylist[]>(soundCloudKeys.playlists)?.find((p) => p.id === playlistId);
+  if (fromList) return fromList;
+  const meta = getSoundCloudPlaylistMeta(playlistId);
+  if (meta) return meta;
+
+  for (const [, data] of queryClient.getQueriesData<SoundCloudSelection[]>({
+    queryKey: soundCloudKeys.selections,
+  })) {
+    for (const sel of data ?? []) {
+      const found = sel.playlists.find((p) => p.id === playlistId);
+      if (found) return found;
+    }
+  }
+  const streamSingle = queryClient.getQueryData<SoundCloudStreamFeedResult>(soundCloudKeys.streamFeed);
+  const fromStream = streamSingle?.playlists.find((p) => p.id === playlistId);
+  if (fromStream) return fromStream;
+
+  for (const [, data] of queryClient.getQueriesData<InfiniteData<SoundCloudStreamFeedResult>>({
+    queryKey: ['soundcloud', 'library', 'streamFeed', 'infinite'],
+  })) {
+    for (const page of data?.pages ?? []) {
+      const found = page.playlists.find((p) => p.id === playlistId);
+      if (found) return found;
+    }
+  }
+  for (const [, data] of queryClient.getQueriesData<SoundCloudSearchResults>({
+    queryKey: ['soundcloud', 'search'],
+  })) {
+    const found = data?.albums?.find((p) => p.id === playlistId) ?? data?.playlists?.find((p) => p.id === playlistId);
+    if (found) return found;
+  }
+  for (const [, data] of queryClient.getQueriesData<UserProfileData>({
+    queryKey: ['soundcloud', 'user'],
+  })) {
+    if (!data) continue;
+    const found =
+      data.playlists?.find((p) => p.id === playlistId) ??
+      data.likedPlaylists?.find((p) => p.id === playlistId) ??
+      data.repostedPlaylists?.find((p) => p.id === playlistId);
+    if (found) return found;
+  }
+  return null;
+}
+
+function patchTrackAcrossAllCaches(
+  trackId: string,
+  patch: (t: SoundCloudTrack) => SoundCloudTrack,
+): void {
+  const cachedMeta = getSoundCloudTrackMeta(soundCloudTrackKey(trackId));
+  if (cachedMeta) {
+    const nextMeta = patch(cachedMeta);
+    if (nextMeta !== cachedMeta) rememberSoundCloudTrack(nextMeta);
+  }
+
+  queryClient.setQueryData<SoundCloudTrack>(soundCloudKeys.trackDetails(trackId), (prev) =>
+    prev ? patch(prev) : prev,
+  );
+  queryClient.setQueriesData<SoundCloudStreamFeedResult>(
+    { queryKey: soundCloudKeys.streamFeed },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.tracks)) return prev;
+      const tracks = patchTrackList(prev.tracks, trackId, patch);
+      return tracks === prev.tracks ? prev : { ...prev, tracks };
+    },
+  );
+  queryClient.setQueriesData<InfiniteData<SoundCloudStreamFeedResult>>(
+    { queryKey: ['soundcloud', 'library', 'streamFeed', 'infinite'] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.pages)) return prev;
+      let changed = false;
+      const pages = prev.pages.map((page) => {
+        const tracks = patchTrackList(page.tracks, trackId, patch);
+        if (tracks === page.tracks) return page;
+        changed = true;
+        return { ...page, tracks };
+      });
+      return changed ? { ...prev, pages } : prev;
+    },
+  );
+  queryClient.setQueryData<SoundCloudStreamFeedResult>(soundCloudKeys.reposts, (prev) => {
+    if (!prev) return prev;
+    const tracks = patchTrackList(prev.tracks, trackId, patch);
+    return tracks === prev.tracks ? prev : { ...prev, tracks };
+  });
+  queryClient.setQueriesData<InfiniteData<SoundCloudStreamFeedResult>>(
+    { queryKey: ['soundcloud', 'library', 'reposts', 'infinite'] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.pages)) return prev;
+      let changed = false;
+      const pages = prev.pages.map((page) => {
+        const tracks = patchTrackList(page.tracks, trackId, patch);
+        if (tracks === page.tracks) return page;
+        changed = true;
+        return { ...page, tracks };
+      });
+      return changed ? { ...prev, pages } : prev;
+    },
+  );
+  queryClient.setQueriesData<SoundCloudChartsResult>(
+    { queryKey: ['soundcloud', 'charts'] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.tracks)) return prev;
+      const tracks = patchTrackList(prev.tracks, trackId, patch);
+      return tracks === prev.tracks ? prev : { ...prev, tracks };
+    },
+  );
+  queryClient.setQueriesData<InfiniteData<SoundCloudChartsResult>>(
+    { queryKey: ['soundcloud', 'charts', 'infinite'] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.pages)) return prev;
+      let changed = false;
+      const pages = prev.pages.map((page) => {
+        if (!Array.isArray(page?.tracks)) return page;
+        const tracks = patchTrackList(page.tracks, trackId, patch);
+        if (tracks === page.tracks) return page;
+        changed = true;
+        return { ...page, tracks };
+      });
+      return changed ? { ...prev, pages } : prev;
+    },
+  );
+  queryClient.setQueriesData<SoundCloudSearchResults>(
+    { queryKey: ['soundcloud', 'search'] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.tracks)) return prev;
+      const tracks = patchTrackList(prev.tracks, trackId, patch);
+      return tracks === prev.tracks ? prev : { ...prev, tracks };
+    },
+  );
+  queryClient.setQueriesData<SoundCloudSearchResults>(
+    { queryKey: ['soundcloud', 'resolve'] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.tracks)) return prev;
+      const tracks = patchTrackList(prev.tracks, trackId, patch);
+      return tracks === prev.tracks ? prev : { ...prev, tracks };
+    },
+  );
+  queryClient.setQueriesData<SoundCloudTrack[]>(
+    { queryKey: ['soundcloud', 'related'] },
+    (prev) => (prev ? patchTrackList(prev, trackId, patch) : prev),
+  );
+  queryClient.setQueryData<SoundCloudTrack[]>(soundCloudKeys.history, (prev) =>
+    prev ? patchTrackList(prev, trackId, patch) : prev,
+  );
+  queryClient.setQueriesData<SoundCloudPlaylist>(
+    { queryKey: ['soundcloud', 'playlist'] },
+    (prev) => {
+      if (!prev?.tracks) return prev;
+      const tracks = patchTrackList(prev.tracks, trackId, patch);
+      return tracks === prev.tracks ? prev : { ...prev, tracks };
+    },
+  );
+  queryClient.setQueriesData<InfiniteData<SoundCloudPlaylist>>(
+    { queryKey: ['soundcloud', 'library', 'likedTracks'] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.pages)) return prev;
+      let changed = false;
+      const pages = prev.pages.map((page) => {
+        if (!page.tracks) return page;
+        const tracks = patchTrackList(page.tracks, trackId, patch);
+        if (tracks === page.tracks) return page;
+        changed = true;
+        return { ...page, tracks };
+      });
+      return changed ? { ...prev, pages } : prev;
+    },
+  );
+  queryClient.setQueriesData<UserProfileData>(
+    { queryKey: ['soundcloud', 'user'] },
+    (prev) => {
+      if (!prev) return prev;
+      const tracks = patchTrackList(prev.tracks ?? [], trackId, patch);
+      const topTracks = prev.topTracks ? patchTrackList(prev.topTracks, trackId, patch) : prev.topTracks;
+      const likes = patchTrackList(prev.likes ?? [], trackId, patch);
+      const reposts = patchTrackList(prev.reposts ?? [], trackId, patch);
+      if (tracks === prev.tracks && topTracks === prev.topTracks && likes === prev.likes && reposts === prev.reposts) {
+        return prev;
+      }
+      return { ...prev, tracks, ...(topTracks !== undefined ? { topTracks } : {}), likes, reposts };
+    },
+  );
+}
+
+function updateLikedTracksCaches(
+  trackId: string,
+  liked: boolean,
+  trackMeta: SoundCloudTrack | null,
+  restoreIndex?: number,
+): void {
   queryClient.setQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist('likes'), (prev) => {
     if (!prev) return prev;
     const prevTracks = prev.tracks ?? [];
     const nextTracks = liked
       ? trackMeta
-        ? prependUnique(prevTracks, trackMeta)
+        ? restoreIndex !== undefined
+          ? insertAtIndexUnique(prevTracks, trackMeta, restoreIndex)
+          : prependUnique(prevTracks, trackMeta)
         : prevTracks
       : removeById(prevTracks, trackId);
     if (nextTracks === prevTracks) return prev;
@@ -599,14 +957,18 @@ function updateLikedTracksCaches(trackId: string, liked: boolean, trackMeta: Sou
     { queryKey: ['soundcloud', 'library', 'likedTracks'] },
     (prev) => {
       if (!prev || prev.pages.length === 0) return prev;
+      let changed = false;
       const pages = prev.pages.map((page, idx) => {
         const currentTracks = page.tracks ?? [];
         const nextTracks = liked
           ? idx === 0 && trackMeta
-            ? prependUnique(currentTracks, trackMeta)
+            ? restoreIndex !== undefined
+              ? insertAtIndexUnique(currentTracks, trackMeta, restoreIndex)
+              : prependUnique(currentTracks, trackMeta)
             : currentTracks
           : removeById(currentTracks, trackId);
         if (nextTracks === currentTracks) return page;
+        changed = true;
         const delta = nextTracks.length - currentTracks.length;
         return {
           ...page,
@@ -615,7 +977,7 @@ function updateLikedTracksCaches(trackId: string, liked: boolean, trackMeta: Sou
           artworkUrl: idx === 0 ? (nextTracks.find((t) => t.artworkUrl)?.artworkUrl ?? page.artworkUrl) : page.artworkUrl,
         };
       });
-      return { ...prev, pages };
+      return changed ? { ...prev, pages } : prev;
     },
   );
 }
@@ -638,11 +1000,33 @@ function updateRepostsCaches(
   );
 }
 
+function updateStreamFeedCaches(
+  updater: (page: SoundCloudStreamFeedResult, isFirstPage: boolean) => SoundCloudStreamFeedResult,
+): void {
+  queryClient.setQueryData<SoundCloudStreamFeedResult>(soundCloudKeys.streamFeed, (prev) =>
+    prev && Array.isArray(prev.tracks) && Array.isArray(prev.playlists) ? updater(prev, true) : prev,
+  );
+  queryClient.setQueriesData<InfiniteData<SoundCloudStreamFeedResult>>(
+    { queryKey: ['soundcloud', 'library', 'streamFeed', 'infinite'] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.pages) || prev.pages.length === 0) return prev;
+      let changed = false;
+      const pages = prev.pages.map((page, idx) => {
+        if (!page || !Array.isArray(page.tracks) || !Array.isArray(page.playlists)) return page;
+        const next = updater(page, idx === 0);
+        if (next !== page) changed = true;
+        return next;
+      });
+      return changed ? { ...prev, pages } : prev;
+    },
+  );
+}
+
 function toggleListId(ids: string[], id: string, present: boolean): string[] {
-  const set = new Set(ids);
-  if (present) set.add(id);
-  else set.delete(id);
-  return [...set];
+  const has = ids.includes(id);
+  if (present && has) return ids;
+  if (!present && !has) return ids;
+  return present ? [...ids, id] : ids.filter((x) => x !== id);
 }
 
 function mutateLibraryState(updater: (prev: SoundCloudLibraryState) => SoundCloudLibraryState) {
@@ -655,40 +1039,84 @@ function mutateLibraryState(updater: (prev: SoundCloudLibraryState) => SoundClou
 }
 
 function playlistMetaFor(playlistId: string): SoundCloudPlaylist | null {
-  return (
-    queryClient.getQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(playlistId)) ??
-    queryClient.getQueryData<SoundCloudPlaylist[]>(soundCloudKeys.playlists)?.find((p) => p.id === playlistId) ??
-    getSoundCloudPlaylistMeta(playlistId)
-  );
+  return findCachedSoundCloudPlaylist(playlistId);
 }
 
 function patchPlaylistAcrossLists(
   playlistId: string,
   patch: (pl: SoundCloudPlaylist) => SoundCloudPlaylist,
 ): void {
+  const cachedMeta = getSoundCloudPlaylistMeta(playlistId);
+  if (cachedMeta) {
+    const nextMeta = patch(cachedMeta);
+    if (nextMeta !== cachedMeta) rememberSoundCloudPlaylist(nextMeta);
+  }
   queryClient.setQueryData<SoundCloudPlaylist[]>(soundCloudKeys.playlists, (prev) =>
     prev ? patchPlaylistSummary(prev, playlistId, patch) : prev,
   );
-  updateRepostsCaches((page) => ({
-    ...page,
-    playlists: patchPlaylistSummary(page.playlists, playlistId, patch),
-  }));
-  updateMyProfile((prev) => ({
-    ...prev,
-    playlists: patchPlaylistSummary(prev.playlists, playlistId, patch),
-    likedPlaylists: patchPlaylistSummary(prev.likedPlaylists, playlistId, patch),
-    repostedPlaylists: patchPlaylistSummary(prev.repostedPlaylists, playlistId, patch),
-  }));
+  updateRepostsCaches((page) => {
+    const playlists = patchPlaylistSummary(page.playlists, playlistId, patch);
+    return playlists === page.playlists ? page : { ...page, playlists };
+  });
+  updateStreamFeedCaches((page) => {
+    const playlists = patchPlaylistSummary(page.playlists, playlistId, patch);
+    return playlists === page.playlists ? page : { ...page, playlists };
+  });
+  queryClient.setQueryData<SoundCloudSelection[]>(soundCloudKeys.selections, (prev) => {
+    if (!prev) return prev;
+    let changed = false;
+    const next = prev.map((sel) => {
+      const playlists = patchPlaylistSummary(sel.playlists, playlistId, patch);
+      if (playlists === sel.playlists) return sel;
+      changed = true;
+      return { ...sel, playlists };
+    });
+    return changed ? next : prev;
+  });
+  queryClient.setQueriesData<SoundCloudSearchResults>(
+    { queryKey: ['soundcloud', 'search'] },
+    (prev) => {
+      if (!prev) return prev;
+      const playlists = prev.playlists ? patchPlaylistSummary(prev.playlists, playlistId, patch) : prev.playlists;
+      const albums = prev.albums ? patchPlaylistSummary(prev.albums, playlistId, patch) : prev.albums;
+      if (playlists === prev.playlists && albums === prev.albums) return prev;
+      return { ...prev, playlists, ...(albums !== undefined ? { albums } : {}) };
+    },
+  );
+  queryClient.setQueriesData<UserProfileData>(
+    { queryKey: ['soundcloud', 'user'] },
+    (prev) => {
+      if (!prev) return prev;
+      const playlists = patchPlaylistSummary(prev.playlists ?? [], playlistId, patch);
+      const likedPlaylists = patchPlaylistSummary(prev.likedPlaylists ?? [], playlistId, patch);
+      const repostedPlaylists = patchPlaylistSummary(prev.repostedPlaylists ?? [], playlistId, patch);
+      if (
+        playlists === prev.playlists &&
+        likedPlaylists === prev.likedPlaylists &&
+        repostedPlaylists === prev.repostedPlaylists
+      ) {
+        return prev;
+      }
+      return { ...prev, playlists, likedPlaylists, repostedPlaylists };
+    },
+  );
 }
 
 function removePlaylistAcrossLists(playlistId: string): void {
   queryClient.setQueryData<SoundCloudPlaylist[]>(soundCloudKeys.playlists, (prev) =>
     prev ? removeById(prev, playlistId) : prev,
   );
-  updateRepostsCaches((page) => ({
-    ...page,
-    playlists: removeById(page.playlists, playlistId),
-  }));
+  updateRepostsCaches((page) => {
+    const playlists = removeById(page.playlists, playlistId);
+    return playlists === page.playlists ? page : { ...page, playlists };
+  });
+  updateStreamFeedCaches((page) => {
+    const playlists = removeById(page.playlists, playlistId);
+    if (playlists === page.playlists && !page.playlistActivity?.[playlistId]) return page;
+    const playlistActivity = page.playlistActivity ? { ...page.playlistActivity } : undefined;
+    if (playlistActivity) delete playlistActivity[playlistId];
+    return { ...page, playlists, playlistActivity };
+  });
   updateMyProfile((prev) => ({
     ...prev,
     playlists: removeById(prev.playlists, playlistId),
@@ -699,9 +1127,10 @@ function removePlaylistAcrossLists(playlistId: string): void {
 
 export function useSetSoundCloudTrackLike() {
   return useMutation({
-    mutationFn: ({ trackId, liked }: { trackId: string; liked: boolean }) =>
+    mutationFn: ({ trackId, liked }: { trackId: string; liked: boolean; trackMeta?: SoundCloudTrack | null }) =>
       runSoundCloudWriteWithVerification('Like track', () => setSoundCloudTrackLike(trackId, liked)),
-    onMutate: ({ trackId, liked }) => {
+    onMutate: ({ trackId, liked, trackMeta: explicitMeta }) => {
+      const seq = nextSoundCloudMutationSeq();
       const myId = currentSoundCloudUserId();
       const prefixes: ReadonlyArray<readonly unknown[]> = [
         soundCloudKeys.libraryState,
@@ -711,12 +1140,20 @@ export function useSetSoundCloudTrackLike() {
         ...(myId ? [soundCloudKeys.user(myId)] : []),
       ];
       cancelQueries(prefixes);
-      const snapshots = snapshotQueries(prefixes);
+
       const prevState = queryClient.getQueryData<SoundCloudLibraryState>(soundCloudKeys.libraryState);
       const wasLiked = (prevState?.likedTrackIds ?? []).includes(trackId);
-      const trackMeta =
-        queryClient.getQueryData<SoundCloudTrack>(soundCloudKeys.trackDetails(trackId)) ??
-        getSoundCloudTrackMeta(soundCloudTrackKey(trackId));
+      const trackMeta = explicitMeta ?? findCachedSoundCloudTrack(trackId);
+      const prevCount = trackMeta?.likesCount ?? null;
+      const delta = wasLiked !== liked ? (liked ? 1 : -1) : 0;
+
+      const prevLikesIdx =
+        queryClient.getQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist('likes'))?.tracks?.findIndex((t) => t.id === trackId) ?? -1;
+      const prevProfileLikesIdx = myId
+        ? queryClient.getQueryData<UserProfileData>(soundCloudKeys.user(myId))?.likes?.findIndex((t) => t.id === trackId) ?? -1
+        : -1;
+
+      beginTrackLikeGuard(trackId, liked, trackMeta, seq, delta, prevCount);
 
       mutateLibraryState((s) => ({
         ...s,
@@ -724,12 +1161,9 @@ export function useSetSoundCloudTrackLike() {
       }));
       updateLikedTracksCaches(trackId, liked, trackMeta);
 
-      if (wasLiked !== liked) {
-        const delta = liked ? 1 : -1;
-        queryClient.setQueryData<SoundCloudTrack>(soundCloudKeys.trackDetails(trackId), (prev) =>
-          prev && prev.likesCount != null
-            ? { ...prev, likesCount: Math.max(0, prev.likesCount + delta) }
-            : prev,
+      if (delta !== 0) {
+        patchTrackAcrossAllCaches(trackId, (prev) =>
+          prev.likesCount != null ? { ...prev, likesCount: Math.max(0, prev.likesCount + delta) } : prev,
         );
         updateMyProfile((prev) => ({
           ...prev,
@@ -739,21 +1173,59 @@ export function useSetSoundCloudTrackLike() {
               : prev.user,
           likes: liked
             ? trackMeta
-              ? prependUnique(prev.likes, trackMeta)
+              ? prependUnique(prev.likes, trackMeta.likesCount != null ? { ...trackMeta, likesCount: Math.max(0, trackMeta.likesCount + delta) } : trackMeta)
               : prev.likes
             : removeById(prev.likes, trackId),
         }));
       }
-      return { snapshots, prefixes };
+      return { seq, prefixes, wasLiked, delta, trackMeta, prevLikesIdx, prevProfileLikesIdx };
     },
-    onError: (err, _vars, ctx) => {
+    onError: (err, { trackId }, ctx) => {
+      if (!ctx) return;
       if (isTimeoutOrUnknownOutcomeError(err)) {
-        if (ctx?.prefixes) invalidateQueries(ctx.prefixes);
+        releaseTrackLikeGuard(trackId, ctx.seq, -ctx.delta);
+        invalidateQueries(ctx.prefixes);
         return;
       }
-      restoreSnapshots(ctx?.snapshots);
+      const isLatest = releaseTrackLikeGuard(trackId, ctx.seq, -ctx.delta);
+      if (ctx.delta !== 0) {
+        patchTrackAcrossAllCaches(trackId, (prev) =>
+          prev.likesCount != null ? { ...prev, likesCount: Math.max(0, prev.likesCount - ctx.delta) } : prev,
+        );
+        updateMyProfile((prev) => ({
+          ...prev,
+          user:
+            prev.user.likesCount != null
+              ? { ...prev.user, likesCount: Math.max(0, prev.user.likesCount - ctx.delta) }
+              : prev.user,
+        }));
+      }
+      if (!isLatest) return;
+      mutateLibraryState((s) => ({
+        ...s,
+        likedTrackIds: toggleListId(s.likedTrackIds, trackId, ctx.wasLiked),
+      }));
+      updateLikedTracksCaches(
+        trackId,
+        ctx.wasLiked,
+        ctx.trackMeta,
+        ctx.wasLiked && ctx.prevLikesIdx >= 0 ? ctx.prevLikesIdx : undefined,
+      );
+      if (ctx.delta !== 0) {
+        updateMyProfile((prev) => ({
+          ...prev,
+          likes: ctx.wasLiked
+            ? ctx.trackMeta
+              ? ctx.prevProfileLikesIdx >= 0
+                ? insertAtIndexUnique(prev.likes, ctx.trackMeta, ctx.prevProfileLikesIdx)
+                : prependUnique(prev.likes, ctx.trackMeta)
+              : prev.likes
+            : removeById(prev.likes, trackId),
+        }));
+      }
     },
-    onSuccess: (_data, { trackId }) => {
+    onSuccess: (_data, { trackId }, ctx) => {
+      if (ctx) confirmTrackLikeGuard(trackId, ctx.seq);
       const myId = currentSoundCloudUserId();
       markStale(soundCloudKeys.libraryState);
       markStale(soundCloudKeys.playlist('likes'));
@@ -766,23 +1238,55 @@ export function useSetSoundCloudTrackLike() {
 
 export function useSetSoundCloudTrackRepost() {
   return useMutation({
-    mutationFn: ({ trackId, reposted }: { trackId: string; reposted: boolean }) =>
+    mutationFn: ({ trackId, reposted }: { trackId: string; reposted: boolean; trackMeta?: SoundCloudTrack | null }) =>
       runSoundCloudWriteWithVerification('Repost track', () => setSoundCloudTrackRepost(trackId, reposted)),
-    onMutate: ({ trackId, reposted }) => {
-      const myId = currentSoundCloudUserId();
+    onMutate: ({ trackId, reposted, trackMeta: explicitMeta }) => {
+      const seq = nextSoundCloudMutationSeq();
+      const myUser = currentSoundCloudUser();
+      const myId = myUser.id;
       const prefixes: ReadonlyArray<readonly unknown[]> = [
         soundCloudKeys.libraryState,
         soundCloudKeys.reposts,
+        ['soundcloud', 'library', 'reposts', 'infinite'],
+        soundCloudKeys.streamFeed,
+        ['soundcloud', 'library', 'streamFeed', 'infinite'],
         soundCloudKeys.trackDetails(trackId),
         ...(myId ? [soundCloudKeys.user(myId)] : []),
       ];
       cancelQueries(prefixes);
-      const snapshots = snapshotQueries(prefixes);
+
       const prevState = queryClient.getQueryData<SoundCloudLibraryState>(soundCloudKeys.libraryState);
       const wasReposted = (prevState?.repostedTrackIds ?? []).includes(trackId);
-      const trackMeta =
-        queryClient.getQueryData<SoundCloudTrack>(soundCloudKeys.trackDetails(trackId)) ??
-        getSoundCloudTrackMeta(soundCloudTrackKey(trackId));
+      const trackMeta = explicitMeta ?? findCachedSoundCloudTrack(trackId);
+      const prevCount = trackMeta?.repostsCount ?? null;
+      const delta = wasReposted !== reposted ? (reposted ? 1 : -1) : 0;
+
+      const prevRepostsIdx =
+        queryClient.getQueryData<SoundCloudStreamFeedResult>(soundCloudKeys.reposts)?.tracks?.findIndex((t) => t.id === trackId) ?? -1;
+      const prevProfileRepostsIdx = myId
+        ? queryClient.getQueryData<UserProfileData>(soundCloudKeys.user(myId))?.reposts?.findIndex((t) => t.id === trackId) ?? -1
+        : -1;
+      // Save only this track's prior position & activity in streamFeed for precise rollback.
+      const prevStreamEntryByKey = new Map<string, { idx: number; activity: SoundCloudStreamFeedResult['trackActivity'] extends Record<string, infer A> | undefined ? A | undefined : never }>();
+      for (const [k, data] of queryClient.getQueriesData<SoundCloudStreamFeedResult>({ queryKey: soundCloudKeys.streamFeed })) {
+        if (!data?.tracks) continue;
+        prevStreamEntryByKey.set(JSON.stringify(k), {
+          idx: data.tracks.findIndex((t) => t.id === trackId),
+          activity: data.trackActivity?.[trackId],
+        });
+      }
+      for (const [k, data] of queryClient.getQueriesData<InfiniteData<SoundCloudStreamFeedResult>>({
+        queryKey: ['soundcloud', 'library', 'streamFeed', 'infinite'],
+      })) {
+        const page0 = data?.pages?.[0];
+        if (!page0?.tracks) continue;
+        prevStreamEntryByKey.set(JSON.stringify(k), {
+          idx: page0.tracks.findIndex((t) => t.id === trackId),
+          activity: page0.trackActivity?.[trackId],
+        });
+      }
+
+      beginTrackRepostGuard(trackId, reposted, trackMeta, seq, delta, prevCount);
 
       mutateLibraryState((s) => ({
         ...s,
@@ -796,36 +1300,112 @@ export function useSetSoundCloudTrackRepost() {
             : page.tracks
           : removeById(page.tracks, trackId),
       }));
+      updateStreamFeedCaches((page, isFirst) => {
+        const applied = applySelfRepostToStreamItem(
+          page.tracks,
+          page.trackActivity,
+          trackId,
+          reposted,
+          trackMeta,
+          myUser,
+          isFirst,
+          0,
+        );
+        if (!applied.changed) return page;
+        return { ...page, tracks: applied.items, trackActivity: applied.activity };
+      });
 
-      if (wasReposted !== reposted) {
-        const delta = reposted ? 1 : -1;
-        queryClient.setQueryData<SoundCloudTrack>(soundCloudKeys.trackDetails(trackId), (prev) =>
-          prev && prev.repostsCount != null
-            ? { ...prev, repostsCount: Math.max(0, prev.repostsCount + delta) }
-            : prev,
+      if (delta !== 0) {
+        patchTrackAcrossAllCaches(trackId, (prev) =>
+          prev.repostsCount != null ? { ...prev, repostsCount: Math.max(0, prev.repostsCount + delta) } : prev,
         );
         updateMyProfile((prev) => ({
           ...prev,
           reposts: reposted
             ? trackMeta
-              ? prependUnique(prev.reposts, trackMeta)
+              ? prependUnique(prev.reposts, trackMeta.repostsCount != null ? { ...trackMeta, repostsCount: Math.max(0, trackMeta.repostsCount + delta) } : trackMeta)
               : prev.reposts
             : removeById(prev.reposts, trackId),
         }));
       }
-      return { snapshots, prefixes };
+      return { seq, prefixes, wasReposted, delta, trackMeta, prevRepostsIdx, prevProfileRepostsIdx, prevStreamEntryByKey, myUser };
     },
-    onError: (err, _vars, ctx) => {
+    onError: (err, { trackId }, ctx) => {
+      if (!ctx) return;
       if (isTimeoutOrUnknownOutcomeError(err)) {
-        if (ctx?.prefixes) invalidateQueries(ctx.prefixes);
+        releaseTrackRepostGuard(trackId, ctx.seq, -ctx.delta);
+        invalidateQueries(ctx.prefixes);
         return;
       }
-      restoreSnapshots(ctx?.snapshots);
+      const isLatest = releaseTrackRepostGuard(trackId, ctx.seq, -ctx.delta);
+      if (ctx.delta !== 0) {
+        patchTrackAcrossAllCaches(trackId, (prev) =>
+          prev.repostsCount != null ? { ...prev, repostsCount: Math.max(0, prev.repostsCount - ctx.delta) } : prev,
+        );
+      }
+      if (!isLatest) return;
+      mutateLibraryState((s) => ({
+        ...s,
+        repostedTrackIds: toggleListId(s.repostedTrackIds, trackId, ctx.wasReposted),
+      }));
+      updateRepostsCaches((page, isFirst) => ({
+        ...page,
+        tracks: ctx.wasReposted
+          ? isFirst && ctx.trackMeta
+            ? ctx.prevRepostsIdx >= 0
+              ? insertAtIndexUnique(page.tracks, ctx.trackMeta, ctx.prevRepostsIdx)
+              : prependUnique(page.tracks, ctx.trackMeta)
+            : page.tracks
+          : removeById(page.tracks, trackId),
+      }));
+      const restoreStreamPage = (key: readonly unknown[], page: SoundCloudStreamFeedResult, isFirst: boolean): SoundCloudStreamFeedResult => {
+        if (!isFirst) return page;
+        const saved = ctx.prevStreamEntryByKey.get(JSON.stringify(key));
+        if (!saved) {
+          const applied = applySelfRepostToStreamItem(page.tracks, page.trackActivity, trackId, ctx.wasReposted, ctx.trackMeta, ctx.myUser, true, 0);
+          return applied.changed ? { ...page, tracks: applied.items, trackActivity: applied.activity } : page;
+        }
+        const nextActivity = { ...(page.trackActivity ?? {}) };
+        if (saved.activity) nextActivity[trackId] = saved.activity;
+        else delete nextActivity[trackId];
+        const nextTracks =
+          saved.idx >= 0 && ctx.trackMeta
+            ? insertAtIndexUnique(page.tracks, ctx.trackMeta, saved.idx)
+            : removeById(page.tracks, trackId);
+        return { ...page, tracks: nextTracks, trackActivity: nextActivity };
+      };
+      for (const [k] of queryClient.getQueriesData<SoundCloudStreamFeedResult>({ queryKey: soundCloudKeys.streamFeed })) {
+        queryClient.setQueryData<SoundCloudStreamFeedResult>(k, (prev) => (prev ? restoreStreamPage(k, prev, true) : prev));
+      }
+      for (const [k] of queryClient.getQueriesData<InfiniteData<SoundCloudStreamFeedResult>>({
+        queryKey: ['soundcloud', 'library', 'streamFeed', 'infinite'],
+      })) {
+        queryClient.setQueryData<InfiniteData<SoundCloudStreamFeedResult>>(k, (prev) => {
+          if (!prev || prev.pages.length === 0) return prev;
+          return { ...prev, pages: prev.pages.map((p, idx) => restoreStreamPage(k, p, idx === 0)) };
+        });
+      }
+      if (ctx.delta !== 0) {
+        updateMyProfile((prev) => ({
+          ...prev,
+          reposts: ctx.wasReposted
+            ? ctx.trackMeta
+              ? ctx.prevProfileRepostsIdx >= 0
+                ? insertAtIndexUnique(prev.reposts, ctx.trackMeta, ctx.prevProfileRepostsIdx)
+                : prependUnique(prev.reposts, ctx.trackMeta)
+              : prev.reposts
+            : removeById(prev.reposts, trackId),
+        }));
+      }
     },
-    onSuccess: (_data, { trackId }) => {
+    onSuccess: (_data, { trackId }, ctx) => {
+      if (ctx) confirmTrackRepostGuard(trackId, ctx.seq);
       const myId = currentSoundCloudUserId();
       markStale(soundCloudKeys.libraryState);
       markStale(soundCloudKeys.reposts);
+      markStale(['soundcloud', 'library', 'reposts', 'infinite']);
+      markStale(soundCloudKeys.streamFeed);
+      markStale(['soundcloud', 'library', 'streamFeed', 'infinite']);
       markStale(soundCloudKeys.trackDetails(trackId));
       if (myId) markStale(soundCloudKeys.user(myId));
     },
@@ -834,9 +1414,10 @@ export function useSetSoundCloudTrackRepost() {
 
 export function useSetSoundCloudPlaylistLike() {
   return useMutation({
-    mutationFn: ({ playlistId, liked }: { playlistId: string; liked: boolean }) =>
+    mutationFn: ({ playlistId, liked }: { playlistId: string; liked: boolean; playlistMeta?: SoundCloudPlaylist | null }) =>
       runSoundCloudWriteWithVerification('Like playlist', () => setSoundCloudPlaylistLike(playlistId, liked)),
-    onMutate: ({ playlistId, liked }) => {
+    onMutate: ({ playlistId, liked, playlistMeta: explicitMeta }) => {
+      const seq = nextSoundCloudMutationSeq();
       const myId = currentSoundCloudUserId();
       const prefixes: ReadonlyArray<readonly unknown[]> = [
         soundCloudKeys.libraryState,
@@ -845,11 +1426,21 @@ export function useSetSoundCloudPlaylistLike() {
         ...(myId ? [soundCloudKeys.user(myId)] : []),
       ];
       cancelQueries(prefixes);
-      const snapshots = snapshotQueries(prefixes);
+
       const prevState = queryClient.getQueryData<SoundCloudLibraryState>(soundCloudKeys.libraryState);
       const wasLiked = (prevState?.likedPlaylistIds ?? []).includes(playlistId);
       const isOwned = (prevState?.ownedPlaylistIds ?? []).includes(playlistId);
-      const meta = playlistMetaFor(playlistId);
+      const meta = explicitMeta ?? playlistMetaFor(playlistId);
+      const prevCount = meta?.likesCount ?? null;
+      const delta = wasLiked !== liked ? (liked ? 1 : -1) : 0;
+
+      const prevPlaylistsIdx =
+        queryClient.getQueryData<SoundCloudPlaylist[]>(soundCloudKeys.playlists)?.findIndex((p) => p.id === playlistId) ?? -1;
+      const prevProfileLikedIdx = myId
+        ? queryClient.getQueryData<UserProfileData>(soundCloudKeys.user(myId))?.likedPlaylists?.findIndex((p) => p.id === playlistId) ?? -1
+        : -1;
+
+      beginPlaylistLikeGuard(playlistId, liked, meta, seq, delta, prevCount);
 
       mutateLibraryState((s) => ({
         ...s,
@@ -862,32 +1453,71 @@ export function useSetSoundCloudPlaylistLike() {
         return isOwned ? prev : removeById(prev, playlistId);
       });
 
-      if (wasLiked !== liked) {
-        const delta = liked ? 1 : -1;
+      if (delta !== 0) {
+        const patchLikes = (pl: SoundCloudPlaylist) =>
+          pl.likesCount != null ? { ...pl, likesCount: Math.max(0, pl.likesCount + delta) } : pl;
         queryClient.setQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(playlistId), (prev) =>
-          prev && prev.likesCount != null
-            ? { ...prev, likesCount: Math.max(0, prev.likesCount + delta) }
-            : prev,
+          prev ? patchLikes(prev) : prev,
         );
+        patchPlaylistAcrossLists(playlistId, patchLikes);
         updateMyProfile((prev) => ({
           ...prev,
           likedPlaylists: liked
             ? meta
-              ? prependUnique(prev.likedPlaylists, meta)
+              ? prependUnique(prev.likedPlaylists, patchLikes(meta))
               : prev.likedPlaylists
             : removeById(prev.likedPlaylists, playlistId),
         }));
       }
-      return { snapshots, prefixes };
+      return { seq, prefixes, wasLiked, isOwned, delta, meta, prevPlaylistsIdx, prevProfileLikedIdx };
     },
-    onError: (err, _vars, ctx) => {
+    onError: (err, { playlistId }, ctx) => {
+      if (!ctx) return;
       if (isTimeoutOrUnknownOutcomeError(err)) {
-        if (ctx?.prefixes) invalidateQueries(ctx.prefixes);
+        releasePlaylistLikeGuard(playlistId, ctx.seq, -ctx.delta);
+        invalidateQueries(ctx.prefixes);
         return;
       }
-      restoreSnapshots(ctx?.snapshots);
+      const isLatest = releasePlaylistLikeGuard(playlistId, ctx.seq, -ctx.delta);
+      if (ctx.delta !== 0) {
+        const revertLikes = (pl: SoundCloudPlaylist) =>
+          pl.likesCount != null ? { ...pl, likesCount: Math.max(0, pl.likesCount - ctx.delta) } : pl;
+        queryClient.setQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(playlistId), (prev) =>
+          prev ? revertLikes(prev) : prev,
+        );
+        patchPlaylistAcrossLists(playlistId, revertLikes);
+      }
+      if (!isLatest) return;
+      mutateLibraryState((s) => ({
+        ...s,
+        likedPlaylistIds: toggleListId(s.likedPlaylistIds, playlistId, ctx.wasLiked),
+      }));
+      queryClient.setQueryData<SoundCloudPlaylist[]>(soundCloudKeys.playlists, (prev) => {
+        if (!prev) return prev;
+        if (ctx.wasLiked) {
+          return ctx.meta
+            ? ctx.prevPlaylistsIdx >= 0
+              ? insertAtIndexUnique(prev, ctx.meta, ctx.prevPlaylistsIdx)
+              : upsertPlaylistEntry(prev, ctx.meta)
+            : prev;
+        }
+        return ctx.isOwned ? prev : removeById(prev, playlistId);
+      });
+      if (ctx.delta !== 0) {
+        updateMyProfile((prev) => ({
+          ...prev,
+          likedPlaylists: ctx.wasLiked
+            ? ctx.meta
+              ? ctx.prevProfileLikedIdx >= 0
+                ? insertAtIndexUnique(prev.likedPlaylists, ctx.meta, ctx.prevProfileLikedIdx)
+                : prependUnique(prev.likedPlaylists, ctx.meta)
+              : prev.likedPlaylists
+            : removeById(prev.likedPlaylists, playlistId),
+        }));
+      }
     },
-    onSuccess: (_data, { playlistId }) => {
+    onSuccess: (_data, { playlistId }, ctx) => {
+      if (ctx) confirmPlaylistLikeGuard(playlistId, ctx.seq);
       const myId = currentSoundCloudUserId();
       markStale(soundCloudKeys.libraryState);
       markStale(soundCloudKeys.playlists);
@@ -899,21 +1529,54 @@ export function useSetSoundCloudPlaylistLike() {
 
 export function useSetSoundCloudPlaylistRepost() {
   return useMutation({
-    mutationFn: ({ playlistId, reposted }: { playlistId: string; reposted: boolean }) =>
+    mutationFn: ({ playlistId, reposted }: { playlistId: string; reposted: boolean; playlistMeta?: SoundCloudPlaylist | null }) =>
       runSoundCloudWriteWithVerification('Repost playlist', () => setSoundCloudPlaylistRepost(playlistId, reposted)),
-    onMutate: ({ playlistId, reposted }) => {
-      const myId = currentSoundCloudUserId();
+    onMutate: ({ playlistId, reposted, playlistMeta: explicitMeta }) => {
+      const seq = nextSoundCloudMutationSeq();
+      const myUser = currentSoundCloudUser();
+      const myId = myUser.id;
       const prefixes: ReadonlyArray<readonly unknown[]> = [
         soundCloudKeys.libraryState,
         soundCloudKeys.reposts,
+        ['soundcloud', 'library', 'reposts', 'infinite'],
+        soundCloudKeys.streamFeed,
+        ['soundcloud', 'library', 'streamFeed', 'infinite'],
         soundCloudKeys.playlist(playlistId),
         ...(myId ? [soundCloudKeys.user(myId)] : []),
       ];
       cancelQueries(prefixes);
-      const snapshots = snapshotQueries(prefixes);
+
       const prevState = queryClient.getQueryData<SoundCloudLibraryState>(soundCloudKeys.libraryState);
       const wasReposted = (prevState?.repostedPlaylistIds ?? []).includes(playlistId);
-      const meta = playlistMetaFor(playlistId);
+      const meta = explicitMeta ?? playlistMetaFor(playlistId);
+      const prevCount = meta?.repostsCount ?? null;
+      const delta = wasReposted !== reposted ? (reposted ? 1 : -1) : 0;
+
+      const prevRepostsIdx =
+        queryClient.getQueryData<SoundCloudStreamFeedResult>(soundCloudKeys.reposts)?.playlists?.findIndex((p) => p.id === playlistId) ?? -1;
+      const prevProfileRepostedIdx = myId
+        ? queryClient.getQueryData<UserProfileData>(soundCloudKeys.user(myId))?.repostedPlaylists?.findIndex((p) => p.id === playlistId) ?? -1
+        : -1;
+      const prevStreamEntryByKey = new Map<string, { idx: number; activity: SoundCloudStreamFeedResult['playlistActivity'] extends Record<string, infer A> | undefined ? A | undefined : never }>();
+      for (const [k, data] of queryClient.getQueriesData<SoundCloudStreamFeedResult>({ queryKey: soundCloudKeys.streamFeed })) {
+        if (!data?.playlists) continue;
+        prevStreamEntryByKey.set(JSON.stringify(k), {
+          idx: data.playlists.findIndex((p) => p.id === playlistId),
+          activity: data.playlistActivity?.[playlistId],
+        });
+      }
+      for (const [k, data] of queryClient.getQueriesData<InfiniteData<SoundCloudStreamFeedResult>>({
+        queryKey: ['soundcloud', 'library', 'streamFeed', 'infinite'],
+      })) {
+        const page0 = data?.pages?.[0];
+        if (!page0?.playlists) continue;
+        prevStreamEntryByKey.set(JSON.stringify(k), {
+          idx: page0.playlists.findIndex((p) => p.id === playlistId),
+          activity: page0.playlistActivity?.[playlistId],
+        });
+      }
+
+      beginPlaylistRepostGuard(playlistId, reposted, meta, seq, delta, prevCount);
 
       mutateLibraryState((s) => ({
         ...s,
@@ -929,35 +1592,118 @@ export function useSetSoundCloudPlaylistRepost() {
           : removeById(page.playlists, playlistId),
       }));
 
-      if (wasReposted !== reposted) {
-        const delta = reposted ? 1 : -1;
-        queryClient.setQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(playlistId), (prev) =>
-          prev && prev.repostsCount != null
-            ? { ...prev, repostsCount: Math.max(0, prev.repostsCount + delta) }
-            : prev,
+      updateStreamFeedCaches((page, isFirst) => {
+        const applied = applySelfRepostToStreamItem(
+          page.playlists,
+          page.playlistActivity,
+          playlistId,
+          reposted,
+          meta,
+          myUser,
+          isFirst,
+          0,
         );
+        if (!applied.changed) return page;
+        return { ...page, playlists: applied.items, playlistActivity: applied.activity };
+      });
+
+      if (delta !== 0) {
+        const patchReposts = (pl: SoundCloudPlaylist) =>
+          pl.repostsCount != null ? { ...pl, repostsCount: Math.max(0, pl.repostsCount + delta) } : pl;
+        queryClient.setQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(playlistId), (prev) =>
+          prev ? patchReposts(prev) : prev,
+        );
+        patchPlaylistAcrossLists(playlistId, patchReposts);
         updateMyProfile((prev) => ({
           ...prev,
           repostedPlaylists: reposted
             ? meta
-              ? prependUnique(prev.repostedPlaylists, meta)
+              ? prependUnique(prev.repostedPlaylists, patchReposts(meta))
               : prev.repostedPlaylists
             : removeById(prev.repostedPlaylists, playlistId),
         }));
       }
-      return { snapshots, prefixes };
+      return { seq, prefixes, wasReposted, delta, meta, prevRepostsIdx, prevProfileRepostedIdx, prevStreamEntryByKey, myUser };
     },
-    onError: (err, _vars, ctx) => {
+    onError: (err, { playlistId }, ctx) => {
+      if (!ctx) return;
       if (isTimeoutOrUnknownOutcomeError(err)) {
-        if (ctx?.prefixes) invalidateQueries(ctx.prefixes);
+        releasePlaylistRepostGuard(playlistId, ctx.seq, -ctx.delta);
+        invalidateQueries(ctx.prefixes);
         return;
       }
-      restoreSnapshots(ctx?.snapshots);
+      const isLatest = releasePlaylistRepostGuard(playlistId, ctx.seq, -ctx.delta);
+      if (ctx.delta !== 0) {
+        const revertReposts = (pl: SoundCloudPlaylist) =>
+          pl.repostsCount != null ? { ...pl, repostsCount: Math.max(0, pl.repostsCount - ctx.delta) } : pl;
+        queryClient.setQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(playlistId), (prev) =>
+          prev ? revertReposts(prev) : prev,
+        );
+        patchPlaylistAcrossLists(playlistId, revertReposts);
+      }
+      if (!isLatest) return;
+      mutateLibraryState((s) => ({
+        ...s,
+        repostedPlaylistIds: toggleListId(s.repostedPlaylistIds, playlistId, ctx.wasReposted),
+      }));
+      updateRepostsCaches((page, isFirst) => ({
+        ...page,
+        playlists: ctx.wasReposted
+          ? isFirst && ctx.meta
+            ? ctx.prevRepostsIdx >= 0
+              ? insertAtIndexUnique(page.playlists, ctx.meta, ctx.prevRepostsIdx)
+              : prependUnique(page.playlists, ctx.meta)
+            : page.playlists
+          : removeById(page.playlists, playlistId),
+      }));
+      const restoreStreamPage = (key: readonly unknown[], page: SoundCloudStreamFeedResult, isFirst: boolean): SoundCloudStreamFeedResult => {
+        if (!isFirst) return page;
+        const saved = ctx.prevStreamEntryByKey.get(JSON.stringify(key));
+        if (!saved) {
+          const applied = applySelfRepostToStreamItem(page.playlists, page.playlistActivity, playlistId, ctx.wasReposted, ctx.meta, ctx.myUser, true, 0);
+          return applied.changed ? { ...page, playlists: applied.items, playlistActivity: applied.activity } : page;
+        }
+        const nextActivity = { ...(page.playlistActivity ?? {}) };
+        if (saved.activity) nextActivity[playlistId] = saved.activity;
+        else delete nextActivity[playlistId];
+        const nextPlaylists =
+          saved.idx >= 0 && ctx.meta
+            ? insertAtIndexUnique(page.playlists, ctx.meta, saved.idx)
+            : removeById(page.playlists, playlistId);
+        return { ...page, playlists: nextPlaylists, playlistActivity: nextActivity };
+      };
+      for (const [k] of queryClient.getQueriesData<SoundCloudStreamFeedResult>({ queryKey: soundCloudKeys.streamFeed })) {
+        queryClient.setQueryData<SoundCloudStreamFeedResult>(k, (prev) => (prev ? restoreStreamPage(k, prev, true) : prev));
+      }
+      for (const [k] of queryClient.getQueriesData<InfiniteData<SoundCloudStreamFeedResult>>({
+        queryKey: ['soundcloud', 'library', 'streamFeed', 'infinite'],
+      })) {
+        queryClient.setQueryData<InfiniteData<SoundCloudStreamFeedResult>>(k, (prev) => {
+          if (!prev || prev.pages.length === 0) return prev;
+          return { ...prev, pages: prev.pages.map((p, idx) => restoreStreamPage(k, p, idx === 0)) };
+        });
+      }
+      if (ctx.delta !== 0) {
+        updateMyProfile((prev) => ({
+          ...prev,
+          repostedPlaylists: ctx.wasReposted
+            ? ctx.meta
+              ? ctx.prevProfileRepostedIdx >= 0
+                ? insertAtIndexUnique(prev.repostedPlaylists, ctx.meta, ctx.prevProfileRepostedIdx)
+                : prependUnique(prev.repostedPlaylists, ctx.meta)
+              : prev.repostedPlaylists
+            : removeById(prev.repostedPlaylists, playlistId),
+        }));
+      }
     },
-    onSuccess: (_data, { playlistId }) => {
+    onSuccess: (_data, { playlistId }, ctx) => {
+      if (ctx) confirmPlaylistRepostGuard(playlistId, ctx.seq);
       const myId = currentSoundCloudUserId();
       markStale(soundCloudKeys.libraryState);
       markStale(soundCloudKeys.reposts);
+      markStale(['soundcloud', 'library', 'reposts', 'infinite']);
+      markStale(soundCloudKeys.streamFeed);
+      markStale(['soundcloud', 'library', 'streamFeed', 'infinite']);
       markStale(soundCloudKeys.playlist(playlistId));
       if (myId) markStale(soundCloudKeys.user(myId));
     },
@@ -969,6 +1715,7 @@ export function useSetSoundCloudFollow() {
     mutationFn: ({ userId, following }: { userId: string; following: boolean }) =>
       runSoundCloudWriteWithVerification('Follow user', () => setSoundCloudFollow(userId, following)),
     onMutate: ({ userId, following }) => {
+      const seq = nextSoundCloudMutationSeq();
       const myId = currentSoundCloudUserId();
       const prefixes: ReadonlyArray<readonly unknown[]> = [
         soundCloudKeys.libraryState,
@@ -979,16 +1726,23 @@ export function useSetSoundCloudFollow() {
           : []),
       ];
       cancelQueries(prefixes);
-      const snapshots = snapshotQueries(prefixes);
+
       const prevState = queryClient.getQueryData<SoundCloudLibraryState>(soundCloudKeys.libraryState);
       const wasFollowing = (prevState?.followingIds ?? []).includes(userId);
+      const targetUser = queryClient.getQueryData<UserProfileData>(soundCloudKeys.user(userId))?.user ?? null;
+      const myUser = myId ? queryClient.getQueryData<UserProfileData>(soundCloudKeys.user(myId))?.user ?? null : null;
+      const delta = wasFollowing !== following ? (following ? 1 : -1) : 0;
+
+      const prevFollowingIdx =
+        queryClient.getQueryData<SoundCloudUser[]>(soundCloudKeys.following)?.findIndex((u) => u.id === userId) ?? -1;
+
+      beginFollowGuard(userId, myId, following, targetUser, seq, delta, targetUser?.followersCount, myUser?.followingsCount);
+
       mutateLibraryState((s) => ({
         ...s,
         followingIds: toggleListId(s.followingIds, userId, following),
       }));
-      const targetUser = queryClient.getQueryData<UserProfileData>(soundCloudKeys.user(userId))?.user ?? null;
-      if (wasFollowing !== following) {
-        const delta = following ? 1 : -1;
+      if (delta !== 0) {
         queryClient.setQueryData<UserProfileData>(soundCloudKeys.user(userId), (prev) =>
           prev && prev.user.followersCount != null
             ? {
@@ -1039,19 +1793,88 @@ export function useSetSoundCloudFollow() {
           );
         }
       }
-      return { snapshots, prefixes };
+      return { seq, prefixes, myId, wasFollowing, delta, targetUser, prevFollowingIdx };
     },
-    onError: (err, _vars, ctx) => {
+    onError: (err, { userId }, ctx) => {
+      if (!ctx) return;
       if (isTimeoutOrUnknownOutcomeError(err)) {
-        if (ctx?.prefixes) invalidateQueries(ctx.prefixes);
+        releaseFollowGuard(userId, ctx.myId, ctx.seq, -ctx.delta);
+        invalidateQueries(ctx.prefixes);
         return;
       }
-      restoreSnapshots(ctx?.snapshots);
+      const isLatest = releaseFollowGuard(userId, ctx.myId, ctx.seq, -ctx.delta);
+      if (ctx.delta !== 0) {
+        queryClient.setQueryData<UserProfileData>(soundCloudKeys.user(userId), (prev) =>
+          prev && prev.user.followersCount != null
+            ? {
+                ...prev,
+                user: { ...prev.user, followersCount: Math.max(0, prev.user.followersCount - ctx.delta) },
+              }
+            : prev,
+        );
+        updateMyProfile((prev) => ({
+          ...prev,
+          user:
+            prev.user.followingsCount != null
+              ? { ...prev.user, followingsCount: Math.max(0, prev.user.followingsCount - ctx.delta) }
+              : prev.user,
+        }));
+      }
+      if (!isLatest) return;
+      mutateLibraryState((s) => ({
+        ...s,
+        followingIds: toggleListId(s.followingIds, userId, ctx.wasFollowing),
+      }));
+      if (ctx.delta !== 0) {
+        queryClient.setQueryData<SoundCloudUser[]>(soundCloudKeys.following, (prev) => {
+          if (!prev) return prev;
+          return ctx.wasFollowing
+            ? ctx.targetUser
+              ? ctx.prevFollowingIdx >= 0
+                ? insertAtIndexUnique(prev, ctx.targetUser, ctx.prevFollowingIdx)
+                : prependUnique(prev, ctx.targetUser)
+              : prev
+            : removeById(prev, userId);
+        });
+        if (ctx.myId) {
+          queryClient.setQueryData<SoundCloudUsersPage>(soundCloudKeys.userFollowings(ctx.myId), (prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              users: ctx.wasFollowing
+                ? ctx.targetUser
+                  ? prependUnique(prev.users, ctx.targetUser)
+                  : prev.users
+                : removeById(prev.users, userId),
+            };
+          });
+          queryClient.setQueriesData<InfiniteData<SoundCloudUsersPage>>(
+            { queryKey: ['soundcloud', 'userFollowings', 'infinite', ctx.myId] },
+            (prev) => {
+              if (!prev || prev.pages.length === 0) return prev;
+              return {
+                ...prev,
+                pages: prev.pages.map((page, idx) => ({
+                  ...page,
+                  users: ctx.wasFollowing
+                    ? idx === 0 && ctx.targetUser
+                      ? prependUnique(page.users, ctx.targetUser)
+                      : page.users
+                    : removeById(page.users, userId),
+                })),
+              };
+            },
+          );
+        }
+      }
     },
-    onSuccess: (_data, { userId }) => {
+    onSuccess: (_data, { userId }, ctx) => {
+      if (ctx) confirmFollowGuard(userId, ctx.myId, ctx.seq);
       const myId = currentSoundCloudUserId();
       markStale(soundCloudKeys.libraryState);
       markStale(soundCloudKeys.following);
+      markStale(soundCloudKeys.streamFeed);
+      markStale(['soundcloud', 'library', 'streamFeed', 'infinite']);
       markStale(soundCloudKeys.user(userId));
       markStale(soundCloudKeys.followers(userId));
       if (myId) {
@@ -1073,22 +1896,115 @@ export function useCreateSoundCloudPlaylist() {
       title: string;
       sharing?: 'public' | 'private';
       trackIds?: string[];
+      tempId?: string;
     }) => runSoundCloudWriteWithVerification('Create playlist', () => createSoundCloudPlaylist(title, sharing, trackIds)),
-    onSuccess: (created) => {
-      const myId = currentSoundCloudUserId();
-      rememberSoundCloudPlaylist(created);
-      queryClient.setQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(created.id), created);
+    onMutate: ({ title, sharing = 'private', trackIds = [], tempId: providedTempId }) => {
+      const seq = nextSoundCloudMutationSeq();
+      const myUser = currentSoundCloudUser();
+      const myId = myUser.id;
+      const tempId = providedTempId ?? createTempSoundCloudPlaylistId();
+      const prefixes: ReadonlyArray<readonly unknown[]> = [
+        soundCloudKeys.playlists,
+        soundCloudKeys.libraryState,
+        ...(myId ? [soundCloudKeys.user(myId)] : []),
+      ];
+      cancelQueries(prefixes);
+
+      const seen = new Set<string>();
+      const uniqueIds: string[] = [];
+      const tracks: SoundCloudTrack[] = [];
+      for (const tid of trackIds) {
+        if (!tid || seen.has(tid)) continue;
+        seen.add(tid);
+        uniqueIds.push(tid);
+        const meta = findCachedSoundCloudTrack(tid);
+        if (meta) tracks.push(meta);
+      }
+      const optimistic: SoundCloudPlaylist = {
+        id: tempId,
+        title: title.trim(),
+        owner: myUser.name,
+        ownerId: myId,
+        artworkUrl: tracks.find((t) => t.artworkUrl)?.artworkUrl ?? null,
+        trackCount: uniqueIds.length,
+        permalinkUrl: null,
+        isAlbum: false,
+        sharing,
+        tracks,
+        releaseDate: new Date().toISOString(),
+      };
+
+      registerPendingTempPlaylist(optimistic);
+      queryClient.setQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(tempId), optimistic);
       mutateLibraryState((s) => ({
         ...s,
-        ownedPlaylistIds: toggleListId(s.ownedPlaylistIds, created.id, true),
+        ownedPlaylistIds: toggleListId(s.ownedPlaylistIds, tempId, true),
       }));
       queryClient.setQueryData<SoundCloudPlaylist[]>(soundCloudKeys.playlists, (prev) =>
-        prev ? upsertPlaylistEntry(prev, created) : prev,
+        prev ? upsertPlaylistEntry(prev, optimistic) : prev,
       );
       updateMyProfile((prev) => ({
         ...prev,
-        playlists: prependUnique(prev.playlists, created),
+        playlists: prependUnique(prev.playlists, optimistic),
       }));
+
+      return { seq, tempId, prefixes, optimistic };
+    },
+    onError: (err, _vars, ctx) => {
+      if (!ctx) return;
+      if (isTimeoutOrUnknownOutcomeError(err)) {
+        releasePendingTempPlaylist(ctx.tempId, false);
+        invalidateQueries(ctx.prefixes);
+        return;
+      }
+      releasePendingTempPlaylist(ctx.tempId, true);
+      mutateLibraryState((s) => ({
+        ...s,
+        ownedPlaylistIds: toggleListId(s.ownedPlaylistIds, ctx.tempId, false),
+      }));
+      removePlaylistAcrossLists(ctx.tempId);
+      queryClient.removeQueries({ queryKey: soundCloudKeys.playlist(ctx.tempId) });
+    },
+    onSuccess: (created, _vars, ctx) => {
+      const myId = currentSoundCloudUserId();
+      const seq = ctx?.seq ?? nextSoundCloudMutationSeq();
+      const tempId = ctx?.tempId;
+      const merged: SoundCloudPlaylist = ctx?.optimistic
+        ? {
+            ...ctx.optimistic,
+            ...created,
+            owner: created.owner ?? ctx.optimistic.owner,
+            ownerId: created.ownerId ?? ctx.optimistic.ownerId,
+            sharing: created.sharing ?? ctx.optimistic.sharing,
+            artworkUrl: created.artworkUrl ?? ctx.optimistic.artworkUrl,
+            tracks: created.tracks?.length ? created.tracks : ctx.optimistic.tracks,
+            trackCount: created.trackCount || created.tracks?.length || ctx.optimistic.trackCount,
+          }
+        : created;
+      if (tempId) {
+        reconcileTempPlaylist(tempId, merged, seq);
+      }
+      rememberSoundCloudPlaylist(merged);
+      queryClient.setQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(merged.id), merged);
+      mutateLibraryState((s) => ({
+        ...s,
+        ownedPlaylistIds: toggleListId(
+          tempId ? toggleListId(s.ownedPlaylistIds, tempId, false) : s.ownedPlaylistIds,
+          merged.id,
+          true,
+        ),
+      }));
+      queryClient.setQueryData<SoundCloudPlaylist[]>(soundCloudKeys.playlists, (prev) => {
+        if (!prev) return prev;
+        return tempId ? replacePlaylistId(prev, tempId, merged) : upsertPlaylistEntry(prev, merged);
+      });
+      updateMyProfile((prev) => ({
+        ...prev,
+        playlists: tempId ? replacePlaylistId(prev.playlists, tempId, merged) : prependUnique(prev.playlists, merged),
+      }));
+      if (tempId && tempId !== merged.id) {
+        queryClient.removeQueries({ queryKey: soundCloudKeys.playlist(tempId) });
+      }
       markStale(soundCloudKeys.playlists);
       markStale(soundCloudKeys.libraryState);
       if (myId) markStale(soundCloudKeys.user(myId));
@@ -1110,58 +2026,185 @@ export function useUpdateSoundCloudPlaylistTracks() {
       removeTrackId?: string;
     }) => updateSoundCloudPlaylistTracks(playlistId, { trackIds, addTrackIds, removeTrackId }),
     onMutate: ({ playlistId, trackIds, addTrackIds, removeTrackId }) => {
+      const seq = nextSoundCloudMutationSeq();
       const myId = currentSoundCloudUserId();
-      const snapshots = snapshotQueries([
+      const prefixes: ReadonlyArray<readonly unknown[]> = [
         soundCloudKeys.playlist(playlistId),
         soundCloudKeys.playlists,
         soundCloudKeys.reposts,
         ...(myId ? [soundCloudKeys.user(myId)] : []),
-      ]);
+      ];
+      cancelQueries(prefixes);
+
       const prevPlaylist = queryClient.getQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(playlistId));
+      const summary = playlistMetaFor(playlistId);
+      const prevTrackCount = prevPlaylist?.tracks?.length ?? summary?.trackCount ?? 0;
+      const prevArtwork = prevPlaylist?.artworkUrl ?? summary?.artworkUrl ?? null;
+
+      let addedEntries: Array<{ id: string; meta: SoundCloudTrack | null }> = [];
+      let removedTrack: SoundCloudTrack | null = null;
+      let removedIdx = -1;
+      let uncachedDelta = 0;
+      let prevOrder: string[] | undefined;
+
       if (prevPlaylist?.tracks) {
         let nextTracks = prevPlaylist.tracks;
         if (trackIds !== undefined) {
+          prevOrder = prevPlaylist.tracks.map((t) => t.id);
           const byId = new Map(nextTracks.map((t) => [t.id, t]));
           nextTracks = trackIds.map((id) => byId.get(id)).filter((t): t is SoundCloudTrack => Boolean(t));
+          updatePlaylistTracksGuard(playlistId, seq, { order: nextTracks.map((t) => t.id) });
         } else {
           if (addTrackIds?.length) {
             const existing = new Set(nextTracks.map((t) => t.id));
             const toAppend: SoundCloudTrack[] = [];
             for (const tid of addTrackIds) {
-              if (existing.has(tid)) continue;
-              const meta = getSoundCloudTrackMeta(soundCloudTrackKey(tid));
-              if (meta) {
-                existing.add(tid);
-                toAppend.push(meta);
-              }
+              if (!tid || existing.has(tid)) continue;
+              existing.add(tid);
+              const meta = findCachedSoundCloudTrack(tid);
+              addedEntries.push({ id: tid, meta });
+              if (meta) toAppend.push(meta);
             }
             if (toAppend.length > 0) nextTracks = [...nextTracks, ...toAppend];
           }
           if (removeTrackId) {
-            nextTracks = removeById(nextTracks, removeTrackId);
+            removedIdx = nextTracks.findIndex((t) => t.id === removeTrackId);
+            if (removedIdx >= 0) {
+              removedTrack = nextTracks[removedIdx] ?? null;
+              nextTracks = removeById(nextTracks, removeTrackId);
+            }
+          }
+          if (addedEntries.length > 0 || removeTrackId) {
+            updatePlaylistTracksGuard(playlistId, seq, {
+              added: addedEntries,
+              removed: removeTrackId ? [removeTrackId] : [],
+              artworkHint: nextTracks.find((t) => t.artworkUrl)?.artworkUrl ?? null,
+            });
           }
         }
         if (nextTracks !== prevPlaylist.tracks) {
           const nextArtwork = nextTracks.find((t) => t.artworkUrl)?.artworkUrl ?? prevPlaylist.artworkUrl;
+          const nextCount = trackIds !== undefined ? nextTracks.length : Math.max(0, nextTracks.length);
           queryClient.setQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(playlistId), {
             ...prevPlaylist,
             tracks: nextTracks,
-            trackCount: nextTracks.length,
+            trackCount: nextCount,
             artworkUrl: nextArtwork,
           });
           patchPlaylistAcrossLists(playlistId, (pl) => ({
             ...pl,
-            trackCount: nextTracks.length,
+            trackCount: nextCount,
             artworkUrl: pl.artworkUrl ?? nextArtwork,
           }));
         }
+      } else {
+        // Detail is NOT cached: still apply optimistic count, artwork, and membership guard immediately!
+        if (addTrackIds?.length) {
+          const seen = new Set<string>();
+          for (const tid of addTrackIds) {
+            if (!tid || seen.has(tid)) continue;
+            seen.add(tid);
+            const meta = findCachedSoundCloudTrack(tid);
+            addedEntries.push({ id: tid, meta });
+          }
+          uncachedDelta += addedEntries.length;
+        }
+        if (removeTrackId) {
+          uncachedDelta -= 1;
+        }
+        const artworkHint = addedEntries.find((e) => e.meta?.artworkUrl)?.meta?.artworkUrl ?? null;
+        if (addedEntries.length > 0 || removeTrackId) {
+          updatePlaylistTracksGuard(playlistId, seq, {
+            added: addedEntries,
+            removed: removeTrackId ? [removeTrackId] : [],
+            uncachedDelta,
+            artworkHint,
+          });
+          patchPlaylistAcrossLists(playlistId, (pl) => ({
+            ...pl,
+            trackCount: Math.max(0, pl.trackCount + uncachedDelta),
+            artworkUrl: pl.artworkUrl ?? artworkHint,
+          }));
+        }
       }
-      return { snapshots };
+
+      return {
+        seq,
+        prefixes,
+        hadDetail: Boolean(prevPlaylist?.tracks),
+        addedIds: addedEntries.map((e) => e.id),
+        removedTrack,
+        removedIdx,
+        removedId: removeTrackId,
+        uncachedDelta,
+        prevOrder,
+        prevArtwork,
+        prevTrackCount,
+      };
     },
-    onError: (_err, _vars, ctx) => {
-      restoreSnapshots(ctx?.snapshots);
+    onError: (err, { playlistId }, ctx) => {
+      if (!ctx) return;
+      if (isTimeoutOrUnknownOutcomeError(err)) {
+        releasePlaylistTracksGuard(playlistId, ctx.seq, {
+          addedIds: ctx.addedIds,
+          removedIds: ctx.removedId ? [ctx.removedId] : [],
+          uncachedDeltaRevert: -ctx.uncachedDelta,
+          clearOrder: ctx.prevOrder !== undefined,
+        });
+        invalidateQueries(ctx.prefixes);
+        return;
+      }
+      const isLatest = releasePlaylistTracksGuard(playlistId, ctx.seq, {
+        addedIds: ctx.addedIds,
+        removedIds: ctx.removedId ? [ctx.removedId] : [],
+        uncachedDeltaRevert: -ctx.uncachedDelta,
+        clearOrder: ctx.prevOrder !== undefined,
+      });
+
+      if (ctx.hadDetail) {
+        queryClient.setQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(playlistId), (prev) => {
+          if (!prev?.tracks) return prev;
+          let nextTracks = prev.tracks;
+          if (ctx.prevOrder && isLatest) {
+            const byId = new Map(nextTracks.map((t) => [t.id, t]));
+            const ordered = ctx.prevOrder.map((id) => byId.get(id)).filter((t): t is SoundCloudTrack => Boolean(t));
+            const seen = new Set(ordered.map((t) => t.id));
+            nextTracks = [...ordered, ...nextTracks.filter((t) => !seen.has(t.id))];
+          } else {
+            if (ctx.addedIds.length > 0) {
+              const drop = new Set(ctx.addedIds);
+              nextTracks = nextTracks.filter((t) => !drop.has(t.id));
+            }
+            if (ctx.removedTrack) {
+              nextTracks =
+                ctx.removedIdx >= 0
+                  ? insertAtIndexUnique(nextTracks, ctx.removedTrack, ctx.removedIdx)
+                  : [...nextTracks, ctx.removedTrack];
+            }
+          }
+          const nextArtwork = nextTracks.find((t) => t.artworkUrl)?.artworkUrl ?? ctx.prevArtwork;
+          patchPlaylistAcrossLists(playlistId, (pl) => ({
+            ...pl,
+            trackCount: nextTracks.length,
+            artworkUrl: nextTracks.length > 0 ? (pl.artworkUrl ?? nextArtwork) : ctx.prevArtwork,
+          }));
+          return {
+            ...prev,
+            tracks: nextTracks,
+            trackCount: nextTracks.length,
+            artworkUrl: nextArtwork,
+          };
+        });
+      } else if (ctx.uncachedDelta !== 0) {
+        patchPlaylistAcrossLists(playlistId, (pl) => ({
+          ...pl,
+          trackCount: Math.max(0, pl.trackCount - ctx.uncachedDelta),
+          artworkUrl: ctx.prevArtwork === null ? null : pl.artworkUrl,
+        }));
+      }
     },
-    onSuccess: (updated, { playlistId }) => {
+    onSuccess: (updated, { playlistId }, ctx) => {
+      if (ctx) confirmPlaylistTracksGuard(playlistId, ctx.seq);
       const myId = currentSoundCloudUserId();
       const prev = queryClient.getQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(playlistId));
       const merged: SoundCloudPlaylist = prev
@@ -1202,27 +2245,71 @@ export function useRenameSoundCloudPlaylist() {
       description?: string;
       sharing?: 'public' | 'private';
     }) => renameSoundCloudPlaylist(playlistId, title, description, sharing),
-    onSuccess: (updated, { playlistId, title, description, sharing }) => {
+    onMutate: ({ playlistId, title, description, sharing }) => {
+      const seq = nextSoundCloudMutationSeq();
+      const myId = currentSoundCloudUserId();
+      const prefixes: ReadonlyArray<readonly unknown[]> = [
+        soundCloudKeys.playlist(playlistId),
+        soundCloudKeys.playlists,
+        soundCloudKeys.reposts,
+        soundCloudKeys.streamFeed,
+        ...(myId ? [soundCloudKeys.user(myId)] : []),
+      ];
+      cancelQueries(prefixes);
+
+      const prev = playlistMetaFor(playlistId);
+      const prevFields = {
+        title: prev?.title,
+        description: prev?.description,
+        sharing: prev?.sharing,
+      };
+      const patch = {
+        title: title.trim(),
+        ...(description !== undefined ? { description } : {}),
+        ...(sharing !== undefined ? { sharing } : {}),
+      };
+      beginPlaylistMetaGuard(playlistId, patch, seq);
+
+      queryClient.setQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(playlistId), (cur) =>
+        cur ? { ...cur, ...patch } : cur,
+      );
+      patchPlaylistAcrossLists(playlistId, (pl) => ({ ...pl, ...patch }));
+      return { seq, prefixes, prevFields };
+    },
+    onError: (err, { playlistId }, ctx) => {
+      if (!ctx) return;
+      if (isTimeoutOrUnknownOutcomeError(err)) {
+        releasePlaylistMetaGuard(playlistId, ctx.seq);
+        invalidateQueries(ctx.prefixes);
+        return;
+      }
+      const isLatest = releasePlaylistMetaGuard(playlistId, ctx.seq);
+      if (!isLatest) return;
+      const revertPatch = {
+        ...(ctx.prevFields.title !== undefined ? { title: ctx.prevFields.title } : {}),
+        ...(ctx.prevFields.description !== undefined ? { description: ctx.prevFields.description } : {}),
+        ...(ctx.prevFields.sharing !== undefined ? { sharing: ctx.prevFields.sharing } : {}),
+      };
+      queryClient.setQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(playlistId), (cur) =>
+        cur ? { ...cur, ...revertPatch } : cur,
+      );
+      patchPlaylistAcrossLists(playlistId, (pl) => ({ ...pl, ...revertPatch }));
+    },
+    onSuccess: (updated, { playlistId, title, description, sharing }, ctx) => {
+      if (ctx) confirmPlaylistMetaGuard(playlistId, ctx.seq);
       const myId = currentSoundCloudUserId();
       const nextTitle = updated.title || title;
       const nextDesc = updated.description !== undefined ? updated.description : description;
       const nextSharing = updated.sharing ?? sharing;
-      queryClient.setQueryData(soundCloudKeys.playlist(playlistId), (prev: SoundCloudPlaylist | undefined) =>
-        prev
-          ? {
-              ...prev,
-              title: nextTitle,
-              ...(nextDesc !== undefined ? { description: nextDesc } : {}),
-              ...(nextSharing !== undefined ? { sharing: nextSharing } : {}),
-            }
-          : updated,
-      );
-      patchPlaylistAcrossLists(playlistId, (pl) => ({
-        ...pl,
+      const patch = {
         title: nextTitle,
         ...(nextDesc !== undefined ? { description: nextDesc } : {}),
         ...(nextSharing !== undefined ? { sharing: nextSharing } : {}),
-      }));
+      };
+      queryClient.setQueryData(soundCloudKeys.playlist(playlistId), (prev: SoundCloudPlaylist | undefined) =>
+        prev ? { ...prev, ...patch } : updated,
+      );
+      patchPlaylistAcrossLists(playlistId, (pl) => ({ ...pl, ...patch }));
       markStale(soundCloudKeys.playlist(playlistId));
       markStale(soundCloudKeys.playlists);
       if (myId) markStale(soundCloudKeys.user(myId));
@@ -1234,6 +2321,7 @@ export function useDeleteSoundCloudPlaylist() {
   return useMutation({
     mutationFn: ({ playlistId }: { playlistId: string }) => deleteSoundCloudPlaylist(playlistId),
     onMutate: ({ playlistId }) => {
+      const seq = nextSoundCloudMutationSeq();
       const myId = currentSoundCloudUserId();
       const prefixes: ReadonlyArray<readonly unknown[]> = [
         soundCloudKeys.playlists,
@@ -1242,7 +2330,21 @@ export function useDeleteSoundCloudPlaylist() {
         ...(myId ? [soundCloudKeys.user(myId)] : []),
       ];
       cancelQueries(prefixes);
-      const snapshots = snapshotQueries(prefixes);
+
+      const prevState = queryClient.getQueryData<SoundCloudLibraryState>(soundCloudKeys.libraryState);
+      const wasOwned = (prevState?.ownedPlaylistIds ?? []).includes(playlistId);
+      const wasLiked = (prevState?.likedPlaylistIds ?? []).includes(playlistId);
+      const wasReposted = (prevState?.repostedPlaylistIds ?? []).includes(playlistId);
+      const meta = playlistMetaFor(playlistId);
+      const prevPlaylistsIdx =
+        queryClient.getQueryData<SoundCloudPlaylist[]>(soundCloudKeys.playlists)?.findIndex((p) => p.id === playlistId) ?? -1;
+      const prevRepostsIdx =
+        queryClient.getQueryData<SoundCloudStreamFeedResult>(soundCloudKeys.reposts)?.playlists?.findIndex((p) => p.id === playlistId) ?? -1;
+      const prevProfile = myId ? queryClient.getQueryData<UserProfileData>(soundCloudKeys.user(myId)) : undefined;
+      const prevProfileIdx = prevProfile?.playlists?.findIndex((p) => p.id === playlistId) ?? -1;
+
+      markDeletedPlaylistGuard(playlistId, seq, false);
+
       mutateLibraryState((s) => ({
         ...s,
         ownedPlaylistIds: toggleListId(s.ownedPlaylistIds, playlistId, false),
@@ -1250,23 +2352,70 @@ export function useDeleteSoundCloudPlaylist() {
         repostedPlaylistIds: toggleListId(s.repostedPlaylistIds, playlistId, false),
       }));
       removePlaylistAcrossLists(playlistId);
-      return { snapshots, prefixes };
+      return { seq, prefixes, wasOwned, wasLiked, wasReposted, meta, prevPlaylistsIdx, prevRepostsIdx, prevProfileIdx };
     },
-    onError: (err, _vars, ctx) => {
+    onError: (err, { playlistId }, ctx) => {
+      if (!ctx) return;
       if (isTimeoutOrUnknownOutcomeError(err)) {
-        if (ctx?.prefixes) invalidateQueries(ctx.prefixes);
+        releaseDeletedPlaylistGuard(playlistId, ctx.seq);
+        invalidateQueries(ctx.prefixes);
         return;
       }
-      restoreSnapshots(ctx?.snapshots);
+      const isLatest = releaseDeletedPlaylistGuard(playlistId, ctx.seq);
+      if (!isLatest) return;
+      mutateLibraryState((s) => ({
+        ...s,
+        ownedPlaylistIds: toggleListId(s.ownedPlaylistIds, playlistId, ctx.wasOwned),
+        likedPlaylistIds: toggleListId(s.likedPlaylistIds, playlistId, ctx.wasLiked),
+        repostedPlaylistIds: toggleListId(s.repostedPlaylistIds, playlistId, ctx.wasReposted),
+      }));
+      if (ctx.meta) {
+        const meta = ctx.meta;
+        queryClient.setQueryData<SoundCloudPlaylist[]>(soundCloudKeys.playlists, (prev) =>
+          prev
+            ? ctx.prevPlaylistsIdx >= 0
+              ? insertAtIndexUnique(prev, meta, ctx.prevPlaylistsIdx)
+              : upsertPlaylistEntry(prev, meta)
+            : prev,
+        );
+        if (ctx.wasReposted) {
+          updateRepostsCaches((page, isFirst) =>
+            isFirst
+              ? {
+                  ...page,
+                  playlists:
+                    ctx.prevRepostsIdx >= 0
+                      ? insertAtIndexUnique(page.playlists, meta, ctx.prevRepostsIdx)
+                      : prependUnique(page.playlists, meta),
+                }
+              : page,
+          );
+        }
+        updateMyProfile((prev) => ({
+          ...prev,
+          playlists:
+            ctx.wasOwned
+              ? ctx.prevProfileIdx >= 0
+                ? insertAtIndexUnique(prev.playlists, meta, ctx.prevProfileIdx)
+                : prependUnique(prev.playlists, meta)
+              : prev.playlists,
+          likedPlaylists: ctx.wasLiked ? prependUnique(prev.likedPlaylists, meta) : prev.likedPlaylists,
+          repostedPlaylists: ctx.wasReposted ? prependUnique(prev.repostedPlaylists, meta) : prev.repostedPlaylists,
+        }));
+      }
     },
-    onSuccess: (_data, { playlistId }) => {
+    onSuccess: (_data, { playlistId }, ctx) => {
       const myId = currentSoundCloudUserId();
-      markSoundCloudPlaylistDeleted(playlistId);
+      forgetSoundCloudPlaylistMeta(playlistId);
+      if (ctx) confirmDeletedPlaylistGuard(playlistId, ctx.seq);
+      else markDeletedPlaylistGuard(playlistId);
       removePlaylistAcrossLists(playlistId);
       queryClient.removeQueries({ queryKey: soundCloudKeys.playlist(playlistId) });
       markStale(soundCloudKeys.playlists);
       markStale(soundCloudKeys.libraryState);
       markStale(soundCloudKeys.reposts);
+      markStale(soundCloudKeys.streamFeed);
+      markStale(['soundcloud', 'library', 'streamFeed', 'infinite']);
       if (myId) markStale(soundCloudKeys.user(myId));
     },
   });

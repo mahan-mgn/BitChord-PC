@@ -1,5 +1,5 @@
 import { useState, type CSSProperties } from 'react';
-import { sizedArtwork } from '@/lib/artwork';
+import { sizedArtwork, soundCloudArtworkFallback } from '@/lib/artwork';
 
 interface ArtworkProps {
   src: string | null;
@@ -37,7 +37,13 @@ export function Artwork({ src, displayWidth, aspect = 1, radius, className, imgC
   // is retried once after a pause, then falls back to YouTube's own URL.
   const [attempt, setAttempt] = useState(0);
   const sized = src ? sizedArtwork(src, displayWidth, aspect) : null;
-  const url = attempt >= 2 || sized === src ? src : sized;
+  const scFallback = sized ? soundCloudArtworkFallback(sized) : null;
+  const url =
+    attempt === 0
+      ? sized
+      : attempt === 1
+        ? (scFallback ?? (sized !== src ? src : sized))
+        : (src && src !== scFallback ? src : null);
   const alreadyLoaded = Boolean(url && loadedArtworkUrls.has(url));
   const isScDefaultAvatar = Boolean(url && /sndcdn\.com\/images\/default_avatar/i.test(url));
   return (
@@ -71,8 +77,12 @@ export function Artwork({ src, displayWidth, aspect = 1, radius, className, imgC
             markArtworkLoaded(url);
           }}
           onError={() => {
-            if (attempt === 0) setTimeout(() => setAttempt(1), 1500);
-            else if (attempt === 1 && url !== src) setAttempt(2);
+            if (attempt === 0) {
+              if (scFallback) setAttempt(1);
+              else setTimeout(() => setAttempt(1), 1500);
+            } else if (attempt === 1 && url !== src) {
+              setAttempt(2);
+            }
           }}
         />
       )}

@@ -1,5 +1,5 @@
 import type { SoundCloudStreamActivity } from '@bitchord/shared/bridge';
-import { Repeat2, Shuffle } from 'lucide-react';
+import { Pause, RefreshCw, Shuffle } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { useAddons } from '@/addons/store';
@@ -10,43 +10,36 @@ import { detailButton } from '@/components/music/DetailHeader';
 import { SquareLockup } from '@/components/music/Lockups';
 import { playList, shuffleList } from '@/components/music/play';
 import { SoundCloudAccountBanner } from '@/components/music/SoundCloudAccountBanner';
+import {
+  formatStreamAbsoluteDate,
+  formatStreamAge,
+  parseStreamFilter,
+  ReposterAttribution,
+  StreamFilterNav,
+  StreamInlineAlert,
+  streamTrackBadge,
+  type SoundCloudStreamFilter,
+} from '@/components/music/soundCloudStreamShared';
 import { EmptyState, LoadError, LoadMoreFooter, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
 import {
+  classifySoundCloudStreamItem,
   collectSoundCloudStream,
+  getSoundCloudReposterActors,
+  SOUNDCLOUD_STREAM_SOURCE,
   soundCloudPlaylistToMusicItem,
   soundCloudTrackIdOf,
   soundCloudTrackToTrack,
+  streamTrackActivityTimeMs,
 } from '@/data/soundcloud/api';
 import { useInfiniteSoundCloudStreamFeed, useSoundCloudLibraryState } from '@/data/soundcloud/queries';
 import { useExtension } from '@/extension/useExtension';
 import { useSoundCloudAuth, useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
+import { usePlayer } from '@/state/player';
 import { toast } from '@/state/toast';
 
-type StreamFilter = 'all' | 'uploads' | 'reposts';
-
-function parseStreamFilter(value: string | null): StreamFilter {
-  if (value === 'uploads' || value === 'reposts') return value;
-  return 'all';
-}
-
-function getReposters(
-  act: SoundCloudStreamActivity | undefined,
-  excludeName: string | null | undefined,
-): string[] {
-  const raw = act?.byList?.filter(Boolean) ?? (act?.kind === 'repost' && act.by ? [act.by] : []);
-  const excluded = excludeName?.trim().toLowerCase() || '';
-  if (!excluded) return raw;
-  return raw.filter((name) => name.trim().toLowerCase() !== excluded);
-}
-
-function formatReposters(names: string[]): string {
-  if (names.length === 0) return 'Reposted';
-  if (names.length === 1) return `Reposted by ${names[0]}`;
-  if (names.length === 2) return `Reposted by ${names[0]} and ${names[1]}`;
-  return `Reposted by ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-}
+const MAX_SCAN_PAGES = 6;
 
 interface SoundCloudStreamViewProps {
   title: string;
@@ -56,9 +49,9 @@ interface SoundCloudStreamViewProps {
 
 /**
  * Shared SoundCloud Stream view used by both `/library/made-for-you` and
- * `/soundcloud/stream`. Separates direct uploads from reposts made by followed
- * artists, displays "Reposted by …" attribution (excluding the signed-in user),
- * and scans ahead when loading more on a filtered tab.
+ * `/soundcloud/stream`. Shares disjoint filters, stable activity-time ordering,
+ * ID-based linked reposters, sticky header/filter controls, and metadata parity
+ * with Home's `Following` card view.
  */
 export function SoundCloudStreamView({ title, back = false, fallback = '/soundcloud' }: SoundCloudStreamViewProps) {
   const extension = useExtension();
@@ -67,9 +60,17 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
   const hidePreviews = useAddons((s) => s.hideSoundCloudPreviews);
   const stream = useInfiniteSoundCloudStreamFeed(35, scSignedIn);
   const libraryState = useSoundCloudLibraryState();
+  const nowPlaying = usePlayer((s) => s.nowPlaying);
+  const activeSource = usePlayer((s) => (s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null));
+  const playerStatus = usePlayer((s) => s.status);
+  const shuffleOn = usePlayer((s) => s.shuffle);
   const [searchParams, setSearchParams] = useSearchParams();
+  const [scanProgress, setScanProgress] = useState<{ done: number; max: number } | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+
   const filter = parseStreamFilter(searchParams.get('filter'));
-  const setFilter = (next: StreamFilter) => {
+  const setFilter = (next: SoundCloudStreamFilter) => {
+    setScanError(null);
     setSearchParams(
       (prev) => {
         const params = new URLSearchParams(prev);
@@ -77,17 +78,16 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
         else params.set('filter', next);
         return params;
       },
-      { replace: true },
+      { replace: true, state: { preserveScroll: true } },
     );
   };
-  const [scanningMore, setScanningMore] = useState(false);
+
+  const myUserId = auth.state === 'ready' ? auth.auth.user?.id ?? null : null;
   const myUserName = auth.state === 'ready' ? auth.auth.user?.name ?? null : null;
-
-  const followingSet = useMemo(
-    () => new Set(libraryState.data?.followingIds ?? []),
-    [libraryState.data?.followingIds],
+  const sessionExpired = Boolean(
+    (auth.state === 'ready' && auth.auth.problem && /session expired/i.test(auth.auth.problem)) ||
+      (stream.error instanceof Error && /session expired/i.test(stream.error.message)),
   );
-
   const headerRight = <CatalogSwitcher className="sm:hidden" />;
 
   const { allTracks, allPlaylists, trackActivity, playlistActivity } = useMemo(() => {
@@ -100,64 +100,59 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
     };
   }, [stream.data, hidePreviews]);
 
-  const isFromFollowedArtist = (creatorId: string | null | undefined) =>
-    Boolean(creatorId && followingSet.has(creatorId));
-  const isOtherRepost = (act: SoundCloudStreamActivity | undefined) => {
-    if (!act) return false;
-    const others = getReposters(act, myUserName);
-    if (others.length > 0) return true;
-    const rawCount = act.byList?.length ?? (act.by ? 1 : 0);
-    return act.kind === 'repost' && rawCount === 0;
-  };
+  const rawTrackById = useMemo(() => new Map(allTracks.map((t) => [t.id, t])), [allTracks]);
+
+  const classify = (act: SoundCloudStreamActivity | undefined) =>
+    classifySoundCloudStreamItem(act, myUserName, myUserId);
 
   const counts = useMemo(() => {
     let uploads = 0;
     let reposts = 0;
     for (const t of allTracks) {
-      const act = trackActivity[t.id];
-      const kind = act?.kind ?? 'upload';
-      if (isOtherRepost(act)) reposts++;
-      if (kind === 'upload' || isFromFollowedArtist(t.artistId)) uploads++;
+      const cat = classify(trackActivity[t.id]);
+      if (cat === 'upload') uploads++;
+      else if (cat === 'repost') reposts++;
     }
     for (const pl of allPlaylists) {
-      const act = playlistActivity[pl.id];
-      const kind = act?.kind ?? 'upload';
-      if (isOtherRepost(act)) reposts++;
-      if (kind === 'upload' || isFromFollowedArtist(pl.ownerId)) uploads++;
+      const cat = classify(playlistActivity[pl.id]);
+      if (cat === 'upload') uploads++;
+      else if (cat === 'repost') reposts++;
     }
     return { all: allTracks.length + allPlaylists.length, uploads, reposts };
-  }, [allTracks, allPlaylists, trackActivity, playlistActivity, followingSet, myUserName]);
+  }, [allTracks, allPlaylists, trackActivity, playlistActivity, myUserId, myUserName]);
 
   const tracks = useMemo(() => {
-    const filtered = allTracks.filter((t) => {
-      const act = trackActivity[t.id];
-      const kind = act?.kind ?? 'upload';
-      if (filter === 'uploads') return kind === 'upload' || isFromFollowedArtist(t.artistId);
-      if (filter === 'reposts') return isOtherRepost(act);
-      return true;
-    });
+    const filtered =
+      filter === 'all'
+        ? allTracks
+        : allTracks.filter((t) => classify(trackActivity[t.id]) === (filter === 'uploads' ? 'upload' : 'repost'));
     return filtered.map((t, i) => soundCloudTrackToTrack(t, i + 1));
-  }, [allTracks, trackActivity, filter, followingSet, myUserName]);
+  }, [allTracks, trackActivity, filter, myUserId, myUserName]);
 
   const grid = useMemo(() => {
     return allPlaylists
       .filter((pl) => {
-        const act = playlistActivity[pl.id];
-        const kind = act?.kind ?? 'upload';
-        if (filter === 'uploads') return kind === 'upload' || isFromFollowedArtist(pl.ownerId);
-        if (filter === 'reposts') return isOtherRepost(act);
-        return true;
+        if (filter === 'all') return true;
+        return classify(playlistActivity[pl.id]) === (filter === 'uploads' ? 'upload' : 'repost');
       })
       .map((pl) => {
         const base = soundCloudPlaylistToMusicItem(pl);
         const act = playlistActivity[pl.id];
-        const others = getReposters(act, myUserName);
-        if (filter !== 'uploads' && others.length > 0) {
-          return { ...base, subtitle: `${formatReposters(others)} · ${base.subtitle}` };
+        const actors = getSoundCloudReposterActors(act, myUserName, myUserId);
+        if (actors.length > 0) {
+          const prefix = act?.kind === 'upload' ? 'Also reposted' : 'Reposted';
+          const names = actors.map((a) => a.name);
+          const repLine =
+            names.length === 1
+              ? `${prefix} by ${names[0]}`
+              : names.length === 2
+                ? `${prefix} by ${names[0]} and ${names[1]}`
+                : `${prefix} by ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+          return { ...base, subtitle: `${repLine} · ${base.subtitle}` };
         }
         return base;
       });
-  }, [allPlaylists, playlistActivity, filter, followingSet, myUserName]);
+  }, [allPlaylists, playlistActivity, filter, myUserId, myUserName]);
 
   if (extension.state === 'missing') {
     return (
@@ -197,6 +192,11 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
     return (
       <>
         <PageHeader title={title} back={back} fallback={fallback} right={headerRight} />
+        {sessionExpired && (
+          <div className="mt-4">
+            <SoundCloudAccountBanner showLikedLink={false} />
+          </div>
+        )}
         <LoadError error={stream.error} onRetry={() => void stream.refetch()} />
       </>
     );
@@ -210,43 +210,68 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
     );
   }
 
-  const countMatchingFilter = (
-    pages: NonNullable<typeof stream.data>['pages'],
-    activeFilter: StreamFilter,
-  ): number => {
-    const { tracks: visT, playlists: rawP, trackActivity: tAct, playlistActivity: pAct } = collectSoundCloudStream(
-      pages,
-      hidePreviews,
-    );
-    if (activeFilter === 'all') return visT.length + rawP.length;
-    if (activeFilter === 'uploads') {
-      return (
-        visT.filter((t) => (tAct[t.id]?.kind ?? 'upload') === 'upload' || isFromFollowedArtist(t.artistId)).length +
-        rawP.filter((pl) => (pAct[pl.id]?.kind ?? 'upload') === 'upload' || isFromFollowedArtist(pl.ownerId)).length
-      );
+  const scanningMore = scanProgress !== null;
+  const source = SOUNDCLOUD_STREAM_SOURCE;
+  const context = { source };
+  const isStreamActive =
+    Boolean(nowPlaying) && activeSource?.type === source.type && activeSource?.id === source.id;
+  const isStreamPlaying = isStreamActive && (playerStatus === 'playing' || playerStatus === 'buffering');
+
+  const handleHeaderPlay = () => {
+    if (!tracks.length) return;
+    if (isStreamActive && playerStatus !== 'error') {
+      usePlayer.getState().togglePlay();
+    } else {
+      playList(tracks, 0, context);
     }
-    return visT.filter((t) => isOtherRepost(tAct[t.id])).length + rawP.filter((pl) => isOtherRepost(pAct[pl.id])).length;
   };
 
   const handleLoadMore = async () => {
     if (scanningMore || stream.isFetchingNextPage || !stream.hasNextPage) return;
+    setScanError(null);
     if (filter === 'all') {
-      await stream.fetchNextPage();
+      const res = await stream.fetchNextPage();
+      if (res.isFetchNextPageError && res.error) {
+        setScanError(res.error instanceof Error ? res.error.message : String(res.error));
+      }
       return;
     }
-    const maxPages = 6;
-    const beforeCount = counts[filter];
-    setScanningMore(true);
+
+    const expectedCategory = filter === 'uploads' ? 'upload' : 'repost';
+    const seenTrackIds = new Set(allTracks.map((t) => t.id));
+    const seenPlaylistIds = new Set(allPlaylists.map((p) => p.id));
+    let pagesScanned = 0;
+    let canContinue: boolean = stream.hasNextPage;
+    setScanProgress({ done: 0, max: MAX_SCAN_PAGES });
     try {
-      let pagesScanned = 0;
-      let canContinue: boolean = stream.hasNextPage;
-      while (pagesScanned < maxPages && canContinue) {
+      while (pagesScanned < MAX_SCAN_PAGES && canContinue) {
         const res = await stream.fetchNextPage();
         pagesScanned++;
-        if (res.isFetchNextPageError || !res.data) break;
-        const nextCount = countMatchingFilter(res.data.pages, filter);
+        setScanProgress({ done: pagesScanned, max: MAX_SCAN_PAGES });
+        if (res.isFetchNextPageError || !res.data) {
+          setScanError(res.error instanceof Error ? res.error.message : 'Couldn’t load more from Stream.');
+          return;
+        }
+        const newestPage = res.data.pages[res.data.pages.length - 1];
         canContinue = Boolean(res.hasNextPage);
-        if (nextCount > beforeCount) return;
+        if (newestPage) {
+          let foundNew = false;
+          for (const t of newestPage.tracks) {
+            if (seenTrackIds.has(t.id)) continue;
+            seenTrackIds.add(t.id);
+            if (classifySoundCloudStreamItem(newestPage.trackActivity?.[t.id], myUserName, myUserId) === expectedCategory) {
+              foundNew = true;
+            }
+          }
+          for (const pl of newestPage.playlists) {
+            if (seenPlaylistIds.has(pl.id)) continue;
+            seenPlaylistIds.add(pl.id);
+            if (classifySoundCloudStreamItem(newestPage.playlistActivity?.[pl.id], myUserName, myUserId) === expectedCategory) {
+              foundNew = true;
+            }
+          }
+          if (foundNew) return;
+        }
       }
       if (!canContinue) {
         toast(`No more ${filter} found in your Stream.`);
@@ -254,110 +279,169 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
         toast(`No new ${filter} found in the next ${pagesScanned} pages. Click Load more to keep scanning.`);
       }
     } finally {
-      setScanningMore(false);
+      setScanProgress(null);
     }
   };
 
-  const source = { title, type: 'library' as const, id: 'sc:stream' };
-  const context = { source };
-  const filters: { id: StreamFilter; label: string; count: number }[] = [
-    { id: 'all', label: 'All', count: counts.all },
-    { id: 'uploads', label: 'Uploads', count: counts.uploads },
-    { id: 'reposts', label: 'Reposts', count: counts.reposts },
-  ];
-
   const rowNote = (track: { videoId: string }) => {
-    if (filter === 'uploads') return null;
     const id = soundCloudTrackIdOf(track.videoId);
     const act = id ? trackActivity[id] : undefined;
-    const others = getReposters(act, myUserName);
-    if (others.length === 0) return null;
+    const raw = id ? rawTrackById.get(id) : undefined;
+    const kind = act?.kind ?? 'upload';
+    const activityMs = raw ? streamTrackActivityTimeMs(raw, act) : 0;
+    const badge = streamTrackBadge(kind, activityMs);
+    const age = formatStreamAge(activityMs);
+    const absDate = formatStreamAbsoluteDate(activityMs);
+    const actors = getSoundCloudReposterActors(act, myUserName, myUserId);
+
     return (
-      <span className="inline-flex items-center gap-1 text-[#ff5500]/90">
-        <Repeat2 size={11} strokeWidth={2.2} className="shrink-0" />
-        <span className="truncate">{formatReposters(others)}</span>
+      <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5">
+        <span
+          className={`shrink-0 text-[10px] font-bold tracking-[0.04em] uppercase ${
+            badge === 'REPOSTED' ? 'text-[#ff7833]' : badge === 'NEW TRACK' ? 'text-[#ff4a8a]' : 'text-tertiary'
+          }`}
+        >
+          {badge}
+        </span>
+        {age && (
+          <span title={absDate} className="shrink-0 text-[11px] text-tertiary tabular-nums">
+            {age}
+          </span>
+        )}
+        {actors.length > 0 && (
+          <ReposterAttribution
+            actors={actors}
+            prefix={kind === 'upload' ? 'Also reposted' : 'Reposted'}
+            className="text-[11px] text-[#ff7833]"
+          />
+        )}
       </span>
     );
   };
 
+  const liveStatus = scanningMore
+    ? `Scanning Stream page ${scanProgress.done} of ${scanProgress.max}…`
+    : stream.isFetchingNextPage
+      ? 'Loading more items from Stream…'
+      : `Showing ${tracks.length} track${tracks.length === 1 ? '' : 's'} and ${grid.length} set${grid.length === 1 ? '' : 's'}.`;
+
   return (
     <>
-      <PageHeader
-        title={title}
-        back={back}
-        fallback={fallback}
-        right={
-          <div className="flex items-center gap-2">
-            {tracks.length > 0 && (
-              <>
-                <button className={detailButton.circle} aria-label="Shuffle" onClick={() => shuffleList(tracks, context)}>
-                  <Shuffle size={17} strokeWidth={2} />
-                </button>
-                <button className={detailButton.pill} onClick={() => playList(tracks, 0, context)}>
-                  <PlayIcon size={17} />
-                  <span>Play</span>
-                </button>
-              </>
-            )}
-            {headerRight}
-          </div>
-        }
-      />
-      {counts.all > 0 && (
-        <nav className="mx-(--body-gutter) mt-3 flex flex-wrap items-center gap-2" aria-label="Stream filter">
-          {filters.map((item) => {
-            const active = filter === item.id;
-            return (
+      <div className="sr-only" role="status" aria-live="polite">
+        {liveStatus}
+      </div>
+
+      {/* Sticky header + filter bar keep Play/Shuffle/filters reachable while scrolling. */}
+      <div className="sticky top-0 z-10 border-b border-divider/60 bg-page/90 pb-3 backdrop-blur-md">
+        <PageHeader
+          title={title}
+          back={back}
+          fallback={fallback}
+          right={
+            <div className="flex items-center gap-2">
               <button
-                key={item.id}
                 type="button"
-                aria-pressed={active}
-                onClick={() => setFilter(item.id)}
-                className={
-                  active
-                    ? 'inline-flex items-center gap-1.5 rounded-pill bg-pill-bg px-3.5 py-1.5 type-callout-emphasized text-pill transition-opacity'
-                    : 'inline-flex items-center gap-1.5 rounded-pill bg-quinary px-3.5 py-1.5 type-callout text-secondary hover:bg-quaternary hover:text-primary transition-colors'
-                }
+                className={detailButton.circle}
+                aria-label="Refresh Stream"
+                disabled={stream.isFetching}
+                onClick={() => void stream.refetch()}
               >
-                <span>{item.label}</span>
-                <span
-                  className={active ? 'opacity-80' : 'text-tertiary'}
-                  title={
-                    stream.hasNextPage
-                      ? 'Count of items loaded so far (items uploaded by a followed artist and reposted appear in both Uploads and Reposts)'
-                      : 'Items uploaded by a followed artist and reposted appear in both Uploads and Reposts'
-                  }
-                >
-                  {item.count}
-                  {stream.hasNextPage ? '+' : ''}
-                </span>
+                <RefreshCw size={15} className={stream.isFetching && !stream.isFetchingNextPage ? 'animate-spin' : undefined} />
               </button>
-            );
-          })}
-        </nav>
+              <button
+                type="button"
+                className={`${detailButton.circle} disabled:opacity-40`}
+                aria-label="Shuffle"
+                aria-pressed={isStreamActive && shuffleOn}
+                disabled={tracks.length === 0}
+                onClick={() => shuffleList(tracks, context)}
+              >
+                <Shuffle size={17} strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                className={`${detailButton.pill} disabled:opacity-40`}
+                disabled={tracks.length === 0}
+                aria-pressed={isStreamPlaying}
+                onClick={handleHeaderPlay}
+              >
+                {isStreamPlaying ? <Pause size={16} fill="currentColor" /> : <PlayIcon size={17} />}
+                <span>{isStreamPlaying ? 'Pause' : 'Play'}</span>
+              </button>
+              {headerRight}
+            </div>
+          }
+        />
+        {(counts.all > 0 || stream.hasNextPage) && (
+          <div className="mx-(--body-gutter) mt-3">
+            <StreamFilterNav
+              filter={filter}
+              counts={counts}
+              hasNextPage={stream.hasNextPage}
+              disabled={scanningMore}
+              ariaLabel="Stream filter"
+              onSelect={setFilter}
+            />
+          </div>
+        )}
+      </div>
+
+      {sessionExpired && (
+        <div className="mt-4">
+          <SoundCloudAccountBanner showLikedLink={false} />
+        </div>
       )}
+
+      <div className="mx-(--body-gutter) mt-3">
+        {stream.isError && stream.data && (
+          <StreamInlineAlert
+            message={`Couldn’t refresh Stream: ${stream.error instanceof Error ? stream.error.message : String(stream.error)}`}
+            onRetry={() => void stream.refetch()}
+            retrying={stream.isFetching}
+          />
+        )}
+        {scanError && (
+          <StreamInlineAlert
+            message={`Couldn’t load more: ${scanError}`}
+            onRetry={() => void handleLoadMore()}
+            retrying={scanningMore || stream.isFetchingNextPage}
+          />
+        )}
+        {libraryState.isError && (
+          <StreamInlineAlert
+            message="Couldn’t load your likes and reposts status — row actions may be out of sync."
+            onRetry={() => void libraryState.refetch()}
+            retrying={libraryState.isFetching}
+          />
+        )}
+      </div>
+
       {!tracks.length && !grid.length && (
         <EmptyState
           title={
             counts.all === 0
-              ? 'Your Stream is empty'
+              ? stream.hasNextPage
+                ? 'No items on this page yet'
+                : 'Your Stream is empty'
               : filter === 'uploads'
                 ? 'No uploads in loaded items'
                 : 'No reposts in loaded items'
           }
           detail={
             counts.all === 0
-              ? 'Follow SoundCloud artists to see their latest uploads and reposts here.'
+              ? stream.hasNextPage
+                ? 'Load more to check earlier Stream activity.'
+                : 'Follow SoundCloud artists to see their latest uploads and reposts here.'
               : 'Load more items or switch the filter to view other Stream activity.'
           }
         />
       )}
       {grid.length > 0 && (
-        <section className="mt-6" aria-label="Playlists & Sets">
+        <section className="mt-5" aria-label="Playlists & Sets">
           <h2 className="mx-(--body-gutter) mb-3 type-title-2-emphasized">Playlists &amp; Sets</h2>
-          <ul className="mx-(--body-gutter) grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-x-5 gap-y-6 min-[1260px]:grid-cols-5 min-[1580px]:grid-cols-6">
+          <ul className="mx-(--body-gutter) grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] sm:gap-x-5 sm:gap-y-6 min-[1260px]:grid-cols-5 min-[1580px]:grid-cols-6">
             {grid.map((item) => (
-              <li key={item.id}>
+              <li key={item.id} className="min-w-0">
                 <SquareLockup item={item} />
               </li>
             ))}
@@ -365,7 +449,7 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
         </section>
       )}
       {tracks.length > 0 && (
-        <section className={grid.length > 0 ? 'mt-8' : 'mt-5'} aria-label="Tracks">
+        <section className={grid.length > 0 ? 'mt-8' : 'mt-3'} aria-label="Tracks">
           {grid.length > 0 && <h2 className="mx-(--body-gutter) mb-2 type-title-2-emphasized">Tracks</h2>}
           <TrackList
             tracks={tracks}
@@ -379,15 +463,24 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
           />
         </section>
       )}
-      {counts.all > 0 && (
+      {(counts.all > 0 || stream.hasNextPage) && (
         <LoadMoreFooter
           hasNextPage={stream.hasNextPage}
           isFetchingNextPage={stream.isFetchingNextPage || scanningMore}
           isError={stream.isFetchNextPageError}
           autoLoad={false}
           onLoadMore={() => void handleLoadMore()}
-          label={filter === 'all' ? 'Load more' : `Load more ${filter}`}
+          label={
+            scanningMore
+              ? `Scanning ${scanProgress.done}/${scanProgress.max}…`
+              : filter === 'all'
+                ? 'Load more'
+                : `Load more ${filter}`
+          }
         />
+      )}
+      {!stream.hasNextPage && counts.all > 0 && (
+        <p className="pt-4 pb-8 text-center type-caption-1 text-tertiary">You’re all caught up — end of Stream.</p>
       )}
     </>
   );

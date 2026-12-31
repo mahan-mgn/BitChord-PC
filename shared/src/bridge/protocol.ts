@@ -239,6 +239,7 @@ export interface SoundCloudLibraryState {
   repostedPlaylistIds: string[];
   followingIds: string[];
   ownedPlaylistIds: string[];
+  followingTruncated?: boolean;
 }
 
 export type SoundCloudSearchKind = 'all' | 'tracks' | 'albums' | 'playlists' | 'users';
@@ -262,11 +263,17 @@ export interface SoundCloudChartsResult {
   nextOffset: number | null;
 }
 
+export interface SoundCloudStreamReposter {
+  id: string | null;
+  name: string;
+}
+
 export interface SoundCloudStreamActivity {
   kind: 'upload' | 'repost';
   by: string | null;
   byId: string | null;
   byList?: string[];
+  byActors?: SoundCloudStreamReposter[];
   at: string | null;
 }
 

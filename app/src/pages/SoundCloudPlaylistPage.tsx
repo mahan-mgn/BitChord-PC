@@ -28,13 +28,16 @@ import { TrackList } from '@/components/music/TrackList';
 import type { HeaderInfo, Track } from '@/data/music/types';
 import { soundCloudTrackIdOf, soundCloudTrackToTrack } from '@/data/soundcloud/api';
 import {
+  isTempSoundCloudPlaylistId,
   useDeleteSoundCloudPlaylist,
   useInfiniteSoundCloudLikedTracks,
   useRenameSoundCloudPlaylist,
+  useResolvedTempSoundCloudPlaylistId,
   useSetSoundCloudPlaylistRepost,
   useSoundCloudLibraryState,
   useSoundCloudPlaylist,
   useSoundCloudSearch,
+  useTempSoundCloudPlaylistFailed,
   useUpdateSoundCloudPlaylistTracks,
 } from '@/data/soundcloud/queries';
 import { useExtension } from '@/extension/useExtension';
@@ -70,9 +73,10 @@ function RenamePlaylistDialog({
   const scField = `${dialogField} focus-visible:ring-[#ff5500]/60`;
   const submit = () => {
     const trimmed = title.trim();
-    if (!trimmed || !hasChanges || rename.isPending) return;
+    if (!trimmed || !hasChanges) return;
     const nextDescription = description.trim();
     const prevDescription = initialDescription.trim();
+    onClose();
     rename.mutate(
       {
         playlistId,
@@ -81,10 +85,6 @@ function RenamePlaylistDialog({
         sharing,
       },
       {
-        onSuccess: () => {
-          toast('Playlist updated');
-          onClose();
-        },
         onError: (err) =>
           toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t update playlist'),
       },
@@ -103,9 +103,9 @@ function RenamePlaylistDialog({
             tone="primary"
             type="submit"
             className="!bg-[#ff5500] hover:!bg-[#ff661a]"
-            disabled={!title.trim() || !hasChanges || rename.isPending}
+            disabled={!title.trim() || !hasChanges}
           >
-            {rename.isPending ? 'Saving…' : 'Save'}
+            Save
           </DialogButton>
         </>
       }
@@ -185,16 +185,14 @@ function AddSoundCloudTracksDialog({
   };
 
   const submit = () => {
-    if (!selectedIds.length || updateTracks.isPending) return;
+    if (!selectedIds.length) return;
+    const idsToAdd = [...selectedIds];
+    onClose();
     updateTracks.mutate(
-      { playlistId, addTrackIds: selectedIds },
+      { playlistId, addTrackIds: idsToAdd },
       {
-        onSuccess: () => {
-          toast(`Added ${selectedIds.length} ${selectedIds.length === 1 ? 'track' : 'tracks'} to “${playlistTitle}”`);
-          onClose();
-        },
         onError: (err) =>
-          toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t add tracks'),
+          toast(err instanceof Error && err.message.trim() ? err.message : `Couldn’t add tracks to “${playlistTitle}”`),
       },
     );
   };
@@ -213,13 +211,11 @@ function AddSoundCloudTracksDialog({
             tone="primary"
             type="submit"
             className="!bg-[#ff5500] hover:!bg-[#ff661a]"
-            disabled={!selectedIds.length || updateTracks.isPending}
+            disabled={!selectedIds.length}
           >
-            {updateTracks.isPending
-              ? 'Adding…'
-              : selectedIds.length
-                ? `Add ${selectedIds.length} ${selectedIds.length === 1 ? 'track' : 'tracks'}`
-                : 'Add'}
+            {selectedIds.length
+              ? `Add ${selectedIds.length} ${selectedIds.length === 1 ? 'track' : 'tracks'}`
+              : 'Add'}
           </DialogButton>
         </>
       }
@@ -460,8 +456,24 @@ function ReorderTracksEditor({
 }
 
 export default function SoundCloudPlaylistPage() {
-  const id = decodeURIComponent(useParams().id ?? '');
+  const rawId = decodeURIComponent(useParams().id ?? '');
+  const resolvedId = useResolvedTempSoundCloudPlaylistId(rawId);
+  const tempFailed = useTempSoundCloudPlaylistFailed(rawId);
+  const id = resolvedId;
+  const isTempId = isTempSoundCloudPlaylistId(id);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (resolvedId !== rawId) {
+      navigate(`/soundcloud/playlist/${encodeURIComponent(resolvedId)}`, { replace: true });
+    }
+  }, [rawId, resolvedId, navigate]);
+
+  useEffect(() => {
+    if (isTempSoundCloudPlaylistId(rawId) && tempFailed) {
+      navigate('/library/playlists', { replace: true });
+    }
+  }, [rawId, tempFailed, navigate]);
   const extension = useExtension();
   const auth = useSoundCloudAuth();
   const scSignedIn = useSoundCloudSignedIn();
@@ -623,14 +635,14 @@ export default function SoundCloudPlaylistPage() {
 
   const extra = (
     <>
-      {scSignedIn && data.id !== 'likes' && !isSystemPlaylist && data.sharing !== 'private' && (
+      {scSignedIn && data.id !== 'likes' && !isSystemPlaylist && data.sharing !== 'private' && !isTempId && (
         <button
           type="button"
           className={detailButton.circle}
           aria-label={reposted ? 'Unrepost' : 'Repost'}
           aria-pressed={reposted}
           title={reposted ? 'Reposted' : 'Repost'}
-          disabled={!libraryKnown || setRepost.isPending}
+          disabled={!libraryKnown}
           onClick={() =>
             setRepost.mutate(
               { playlistId: data.id, reposted: !reposted },
@@ -650,7 +662,8 @@ export default function SoundCloudPlaylistPage() {
             type="button"
             className={detailButton.circle}
             aria-label="Add tracks"
-            title="Add tracks"
+            title={isTempId ? 'Syncing new playlist…' : 'Add tracks'}
+            disabled={isTempId}
             onClick={() => setAddTracksOpen(true)}
           >
             <Plus size={18} strokeWidth={2.2} />
@@ -661,7 +674,8 @@ export default function SoundCloudPlaylistPage() {
               className={detailButton.circle}
               aria-label="Reorder tracks"
               aria-pressed={reordering}
-              title="Reorder tracks"
+              title={isTempId ? 'Syncing new playlist…' : 'Reorder tracks'}
+              disabled={isTempId}
               onClick={() => {
                 setSort('default');
                 setSearchOpen(false);
@@ -676,7 +690,8 @@ export default function SoundCloudPlaylistPage() {
             type="button"
             className={detailButton.circle}
             aria-label="Edit playlist"
-            title="Edit playlist"
+            title={isTempId ? 'Syncing new playlist…' : 'Edit playlist'}
+            disabled={isTempId}
             onClick={() => setRenameOpen(true)}
           >
             <Pencil size={16} strokeWidth={2.1} />
@@ -685,7 +700,8 @@ export default function SoundCloudPlaylistPage() {
             type="button"
             className={detailButton.circle}
             aria-label="Delete playlist"
-            title="Delete playlist"
+            title={isTempId ? 'Syncing new playlist…' : 'Delete playlist'}
+            disabled={isTempId}
             onClick={() => setConfirmDelete(true)}
           >
             <Trash2 size={16} strokeWidth={2.1} />
@@ -730,16 +746,13 @@ export default function SoundCloudPlaylistPage() {
       {reordering && isOwned ? (
         <ReorderTracksEditor
           tracks={tracks}
-          saving={updateTracks.isPending}
+          saving={false}
           onCancel={() => setReordering(false)}
           onSave={(orderedTrackIds) => {
+            setReordering(false);
             updateTracks.mutate(
               { playlistId: data.id, trackIds: orderedTrackIds },
               {
-                onSuccess: () => {
-                  toast('Playlist order saved');
-                  setReordering(false);
-                },
                 onError: (err) =>
                   toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t save playlist order'),
               },
@@ -792,13 +805,10 @@ export default function SoundCloudPlaylistPage() {
           confirmLabel="Delete"
           onConfirm={() => {
             setConfirmDelete(false);
+            navigate('/library/playlists', { replace: true });
             del.mutate(
               { playlistId: data.id },
               {
-                onSuccess: () => {
-                  toast('Playlist deleted');
-                  navigate('/library/playlists', { replace: true });
-                },
                 onError: (err) =>
                   toast(
                     err instanceof Error && err.message.trim() ? err.message : 'Couldn’t delete playlist',

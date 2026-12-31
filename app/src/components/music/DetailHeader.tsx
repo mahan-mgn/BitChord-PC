@@ -71,7 +71,6 @@ function SoundCloudDetailLibraryButton({ playlistId, saved }: { playlistId: stri
       aria-label={saved ? 'Remove from Library' : 'Add to Library'}
       aria-pressed={saved}
       title={saved ? 'In your library' : 'Add to Library'}
-      disabled={setScSaved.isPending}
       onClick={() =>
         setScSaved.mutate(
           { playlistId, liked: !saved },

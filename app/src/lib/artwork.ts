@@ -25,6 +25,20 @@ function upgradeSoundCloudArtwork(url: string, px: number): string {
 }
 
 /**
+ * Fallback URL for SoundCloud CDN artwork/avatars when a larger variant (such as
+ * `-t500x500` or `-t300x300`) fails to load with 404/403. SoundCloud almost always
+ * serves `-large` (100x100). Returns null if the URL is already `-large` or non-SoundCloud.
+ */
+export function soundCloudArtworkFallback(url: string | null | undefined): string | null {
+  if (!url || !SNDCDN_HOST.test(url)) return null;
+  const match = SNDCDN_SIZE_TOKEN.exec(url);
+  if (!match) return null;
+  const lowered = match[0].toLowerCase();
+  if (lowered.startsWith('-large.')) return null;
+  return url.replace(SNDCDN_SIZE_TOKEN, `-large.$1$2`).replace(/^http:\/\//i, 'https://');
+}
+
+/**
  * Asks YouTube's image CDN for a size close to what's displayed (prompt §3):
  * the smallest standard size at least as large as the rendered pixels.
  * Non-square artwork (artist heroes) and i.ytimg.com thumbnails are fixed

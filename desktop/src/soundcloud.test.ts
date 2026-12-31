@@ -1495,6 +1495,7 @@ describe('extension/lib/soundcloud', () => {
       by: 'FollowedArtist',
       byId: '1',
       byList: ['FollowedArtist'],
+      byActors: [{ id: '1', name: 'FollowedArtist' }],
       at: '2026-12-29T09:00:00Z',
     });
   });
@@ -1535,6 +1536,7 @@ describe('extension/lib/soundcloud', () => {
       by: 'Aminak',
       byId: '1',
       byList: ['NoTsH'],
+      byActors: [{ id: '2', name: 'NoTsH' }],
       at: '2026-12-29T12:00:00Z',
     });
   });
@@ -1581,7 +1583,82 @@ describe('extension/lib/soundcloud', () => {
       by: 'NoTsH',
       byId: '10',
       byList: ['NoTsH', 'Kixty'],
+      byActors: [
+        { id: '10', name: 'NoTsH' },
+        { id: '11', name: 'Kixty' },
+      ],
       at: '2026-12-29T16:00:00Z',
     });
+  });
+
+  it('rejects invalid streamFeed cursors instead of restarting page 1 and throws on expired auth', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/me') return new Response(JSON.stringify({ id: 55, username: 'Me' }), { status: 200 });
+      return new Response('{}', { status: 404 });
+    });
+    await expect(streamFeed(35, 'https://evil.example.com/stream?offset=1')).rejects.toThrow(
+      /Invalid SoundCloud Stream pagination cursor/i,
+    );
+
+    fetchMock.mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/me') return new Response('{}', { status: 401 });
+      return new Response('{}', { status: 404 });
+    });
+    invalidateSession();
+    await expect(streamFeed(35)).rejects.toThrow(/session expired/i);
+  });
+
+  it('merges freshest track metadata on duplicate entries and dedupes reposters by ID', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/me') return new Response(JSON.stringify({ id: 55, username: 'Me' }), { status: 200 });
+      if (u.pathname === '/stream') {
+        return new Response(
+          JSON.stringify({
+            collection: [
+              {
+                type: 'track-repost',
+                created_at: '2026-12-28T10:00:00Z',
+                user: { id: 10, username: 'OldName' },
+                track: {
+                  id: 4001,
+                  title: 'Track',
+                  last_modified: '2026-12-28T10:00:00Z',
+                  playback_count: 100,
+                  artwork_url: null,
+                  user: { id: 99, username: 'Creator' },
+                },
+              },
+              {
+                type: 'track-repost',
+                created_at: '2026-12-29T12:00:00Z',
+                user: { id: 10, username: 'NewName' },
+                track: {
+                  id: 4001,
+                  title: 'Track',
+                  last_modified: '2026-12-29T12:00:00Z',
+                  playback_count: 250,
+                  artwork_url: 'https://i1.sndcdn.com/artworks-4001-large.jpg',
+                  user: { id: 99, username: 'Creator' },
+                },
+              },
+            ],
+            next_href: null,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ collection: [], next_href: null }), { status: 200 });
+    });
+
+    const feed = await streamFeed(35);
+    expect(feed.tracks).toHaveLength(1);
+    expect(feed.tracks[0]?.playbackCount).toBe(250);
+    expect(feed.tracks[0]?.artworkUrl).toBe('https://i1.sndcdn.com/artworks-4001-t500x500.jpg');
+    expect(feed.trackActivity?.['4001']?.byActors).toEqual([{ id: '10', name: 'OldName' }]);
+    expect(feed.trackActivity?.['4001']?.by).toBe('NewName');
+    expect(feed.trackActivity?.['4001']?.at).toBe('2026-12-29T12:00:00Z');
   });
 });

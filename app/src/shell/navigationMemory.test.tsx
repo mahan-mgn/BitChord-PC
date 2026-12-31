@@ -139,6 +139,13 @@ describe('navigationMemory', () => {
       }),
     ).toBe(1200);
     expect(
+      resolveScrollTopForNavigation({
+        key: '/home',
+        navigationType: NavigationType.Replace,
+        restoreState: { preserveScroll: true },
+      }),
+    ).toBe(1200);
+    expect(
       resolveScrollTopForNavigation({ key: '/home', navigationType: NavigationType.Pop, restoreState: null }),
     ).toBe(1200);
   });

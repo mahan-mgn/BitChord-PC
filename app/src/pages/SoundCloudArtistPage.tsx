@@ -440,7 +440,7 @@ export default function SoundCloudArtistPage() {
           }
         }
       : undefined;
-  const latestSavePending = latestRelease?.playlist ? setPlaylistLike.isPending : setTrackLike.isPending;
+  const latestSavePending = false;
 
   const activeTracks =
     tab === 'likes'
@@ -653,7 +653,7 @@ export default function SoundCloudArtistPage() {
               <button
                 type="button"
                 aria-pressed={isFollowing}
-                disabled={!libraryKnown || setFollow.isPending}
+                disabled={!libraryKnown}
                 className={
                   isFollowing
                     ? 'inline-flex h-10 items-center gap-1.5 rounded-pill bg-white px-4 type-callout-emphasized text-black hover:opacity-90 disabled:opacity-50'

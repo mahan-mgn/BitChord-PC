@@ -1,6 +1,6 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Heart, Repeat2 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { PauseIcon, PlayIcon } from '@/components/icons/Transport';
 import type { ArtistRef, Track } from '@/data/music/types';
@@ -75,7 +75,12 @@ const rowVariant: Record<Variant, string> = {
   album: 'h-[46px] grid-cols-[minmax(0,1fr)_auto] rounded-row [content-visibility:auto] [contain-intrinsic-size:auto_46px]',
   playlist: `h-[54px] ${playlistColumns} rounded-[12px] [content-visibility:auto] [contain-intrinsic-size:auto_54px] max-[960px]:grid-cols-[minmax(0,1fr)_auto]`,
 };
+const rowVariantVirtual: Record<Variant, string> = {
+  album: 'h-[46px] grid-cols-[minmax(0,1fr)_auto] rounded-row',
+  playlist: `h-[54px] ${playlistColumns} rounded-[12px] max-[960px]:grid-cols-[minmax(0,1fr)_auto]`,
+};
 const playlistRowNoAlbum = `h-[54px] ${playlistColumnsNoAlbum} rounded-[12px] [content-visibility:auto] [contain-intrinsic-size:auto_54px] max-[960px]:grid-cols-[minmax(0,1fr)_auto]`;
+const playlistRowNoAlbumVirtual = `h-[54px] ${playlistColumnsNoAlbum} rounded-[12px] max-[960px]:grid-cols-[minmax(0,1fr)_auto]`;
 
 function Artists({ artists }: { artists: ArtistRef[] }) {
   return (
@@ -107,6 +112,7 @@ const time: Record<Variant, string> = {
 interface RowProps {
   track: Track;
   variant: Variant;
+  virtual?: boolean;
   showAlbum?: boolean;
   position: number;
   fallbackArtwork: string | null | undefined;
@@ -125,6 +131,7 @@ interface RowProps {
 function Row({
   track,
   variant,
+  virtual = false,
   showAlbum = true,
   position,
   fallbackArtwork,
@@ -146,24 +153,35 @@ function Row({
     }),
   );
   const playing = usePlayer((s) => current && (s.status === 'playing' || s.status === 'buffering'));
+  const errored = usePlayer((s) => current && s.status === 'error');
   const showIndicator = usePlayer((s) => current && s.status !== 'error');
   const togglePlay = usePlayer((s) => s.togglePlay);
   const unavailable = track.unavailable;
   // Only the playlist row draws the thumbnail; the album row's first cell is a number.
   const video = variant === 'playlist' && track.video === true;
   const scId = !unavailable && isSoundCloudKey(track.videoId) ? soundCloudTrackIdOf(track.videoId) : null;
-  const onPlay = () => (unavailable ? undefined : current ? togglePlay() : onPlayRow());
+  const onPlay = () => (unavailable ? undefined : current && !errored ? togglePlay() : onPlayRow());
+
+  const variantClass =
+    variant === 'playlist' && !showAlbum
+      ? virtual
+        ? playlistRowNoAlbumVirtual
+        : playlistRowNoAlbum
+      : virtual
+        ? rowVariantVirtual[variant]
+        : rowVariant[variant];
 
   return (
     <div
-      className={`${row} ${variant === 'playlist' && !showAlbum ? playlistRowNoAlbum : rowVariant[variant]}`}
+      role="row"
+      className={`${row} ${variantClass}`}
       data-variant={variant}
       data-current={current || undefined}
       data-unavailable={unavailable}
       title={unavailable === 'matching' ? 'Looking for this on YouTube Music…' : unavailable === 'missing' ? 'Not found on YouTube Music' : undefined}
       onDoubleClick={onPlay}
     >
-      <div className={`${cell} gap-3${variant === 'playlist' ? ' pe-3' : ''}`}>
+      <div role="cell" className={`${cell} gap-3${variant === 'playlist' ? ' pe-3' : ''}`}>
         <div className={`relative grid shrink-0 place-items-center ${video ? 'w-[71px]' : 'w-10'}${variant === 'playlist' ? ' ms-[7px]' : ''}`}>
           {variant === 'playlist' ? (
             <>
@@ -230,13 +248,13 @@ function Row({
       </div>
       {variant === 'playlist' && (
         <>
-          <div className={`${secondary} ${dimmed}`}>
+          <div role="cell" className={`${secondary} ${dimmed}`}>
             <span dir="auto" className="truncate type-body">
               <Artists artists={track.artists} />
             </span>
           </div>
           {showAlbum && (
-            <div className={`${tertiary} ${dimmed}`}>
+            <div role="cell" className={`${tertiary} ${dimmed}`}>
               <span dir="auto" className="truncate type-body">
                 {track.album &&
                   (albumHref(track.album.id) ? (
@@ -251,7 +269,7 @@ function Row({
           )}
         </>
       )}
-      <div className={`${cell} ${time[variant]} ${dimmed} gap-1`}>
+      <div role="cell" className={`${cell} ${time[variant]} ${dimmed} gap-1`}>
         {scSignedIn && scId && (
           <div
             className="flex shrink-0 items-center gap-0.5 me-1"
@@ -266,10 +284,10 @@ function Row({
                 e.stopPropagation();
                 onToggleScLike?.(scId, !scLiked);
               }}
-              className={`grid size-6 shrink-0 place-items-center rounded-full transition-opacity hover:bg-quinary ${
+              className={`grid size-7 shrink-0 place-items-center rounded-full transition-opacity hover:bg-quinary ${
                 scLiked
                   ? 'opacity-100 text-[#ff5500]'
-                  : 'opacity-0 text-secondary hover:text-primary group-hover/row:opacity-100 group-focus-within/row:opacity-100'
+                  : 'opacity-70 sm:opacity-0 text-secondary hover:text-primary sm:group-hover/row:opacity-100 sm:group-focus-within/row:opacity-100'
               }`}
             >
               <Heart size={13} strokeWidth={2.2} className={scLiked ? 'fill-current' : undefined} />
@@ -283,22 +301,22 @@ function Row({
                 e.stopPropagation();
                 onToggleScRepost?.(scId, !scReposted);
               }}
-              className={`grid size-6 shrink-0 place-items-center rounded-full transition-opacity hover:bg-quinary ${
+              className={`grid size-7 shrink-0 place-items-center rounded-full transition-opacity hover:bg-quinary ${
                 scReposted
                   ? 'opacity-100 text-[#ff5500]'
-                  : 'opacity-0 text-secondary hover:text-primary group-hover/row:opacity-100 group-focus-within/row:opacity-100'
+                  : 'opacity-70 sm:opacity-0 text-secondary hover:text-primary sm:group-hover/row:opacity-100 sm:group-focus-within/row:opacity-100'
               }`}
             >
               <Repeat2 size={14} strokeWidth={2.2} />
             </button>
           </div>
         )}
-        {/* The ⋯ button (TrackMenu) takes the time's place on hover, as Apple's rows do. */}
+        {/* The ⋯ button (TrackMenu) takes the time's place on hover/focus while remaining tabbable. */}
         <span
           className={
             unavailable === 'missing'
               ? 'shrink-0 whitespace-nowrap'
-              : `w-[46px] shrink-0 text-end tabular-nums ${unavailable ? '' : 'group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-open]]/row:invisible'}`
+              : `w-[46px] shrink-0 text-end tabular-nums ${unavailable ? '' : 'sm:group-focus-within/row:invisible sm:group-hover/row:invisible sm:group-has-[[data-open]]/row:invisible'}`
           }
         >
           {unavailable === 'missing' ? 'Not found' : formatDuration(track.durationSec)}
@@ -307,7 +325,7 @@ function Row({
           <TrackMenu
             track={prepareTrack(track, { fallbackArtwork, fallbackArtists, source })}
             source={source}
-            className="absolute end-2.5 hidden size-7 place-items-center rounded-full text-key group-focus-within/row:grid group-hover/row:grid hover:bg-quinary data-open:grid"
+            className="absolute end-2.5 grid size-7 place-items-center rounded-full text-key opacity-75 transition-opacity hover:bg-quinary data-open:opacity-100 sm:opacity-0 sm:group-focus-within/row:opacity-100 sm:group-hover/row:opacity-100 sm:focus-visible:opacity-100"
           />
         )}
       </div>
@@ -317,14 +335,16 @@ function Row({
 
 function Header({ showAlbum }: { showAlbum: boolean }) {
   return (
-    <div
-      className={`grid h-8 items-center ${showAlbum ? playlistColumns : playlistColumnsNoAlbum} type-callout-emphasized text-secondary max-[960px]:hidden`}
-      aria-hidden="true"
-    >
-      <div className={`${cell} gap-3 ps-[7px] pe-3`}>Song</div>
-      <div className={secondary}>Artist</div>
-      {showAlbum && <div className={tertiary}>Album</div>}
-      <div className={`${cell} ${time.playlist}`}>Time</div>
+    <div role="rowgroup" className="max-[960px]:hidden">
+      <div
+        role="row"
+        className={`grid h-8 items-center ${showAlbum ? playlistColumns : playlistColumnsNoAlbum} type-callout-emphasized text-secondary`}
+      >
+        <div role="columnheader" className={`${cell} gap-3 ps-[7px] pe-3`}>Song</div>
+        <div role="columnheader" className={secondary}>Artist</div>
+        {showAlbum && <div role="columnheader" className={tertiary}>Album</div>}
+        <div role="columnheader" className={`${cell} ${time.playlist}`}>Time</div>
+      </div>
     </div>
   );
 }
@@ -376,15 +396,37 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
   };
   const container = useRef<HTMLDivElement>(null);
   const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
   useEffect(() => setScrollElement(document.getElementById('scrollable-page')), []);
+  useLayoutEffect(() => {
+    const el = container.current;
+    if (!el) return;
+    const measure = () => setScrollMargin(el.offsetTop);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    if (el.parentElement) observer.observe(el.parentElement);
+    return () => observer.disconnect();
+  }, [tracks.length]);
+
+  const rowKeys = useMemo(() => {
+    const seen = new Map<string, number>();
+    return tracks.map((t) => {
+      const count = seen.get(t.videoId) ?? 0;
+      seen.set(t.videoId, count + 1);
+      return count === 0 ? t.videoId : `${t.videoId}#${count}`;
+    });
+  }, [tracks]);
+
   const virtual = tracks.length >= VIRTUALIZE_FROM;
 
   const virtualizer = useVirtualizer({
     count: virtual ? tracks.length : 0,
     getScrollElement: () => scrollElement,
     estimateSize: () => ROW_HEIGHT[variant],
+    getItemKey: (i) => rowKeys[i] ?? i,
     overscan: 10,
-    scrollMargin: container.current?.offsetTop ?? 0,
+    scrollMargin,
   });
 
   const items = virtual ? virtualizer.getVirtualItems() : [];
@@ -401,15 +443,15 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
     const isSoundCloudList =
       Boolean(source?.id?.startsWith('sc:') || source?.id?.startsWith('soundcloud:')) ||
       tracks.every((t) => isSoundCloudKey(t.videoId));
-    // SoundCloud charts/related/playlists often lack album metadata on ~90% of tracks;
-    // avoid dedicating a wide mostly-empty column unless at least 25% of rows carry one.
-    return isSoundCloudList ? withAlbum / tracks.length >= 0.25 : true;
+    // SoundCloud feeds rarely carry real album titles (fabricated "- Single" values are stripped);
+    // keep the column hidden unless a clear majority (>=50%) carry genuine album metadata.
+    return isSoundCloudList ? withAlbum / tracks.length >= 0.5 : true;
   }, [tracks, variant, source?.id]);
 
   return (
     <div className="mx-(--body-gutter) type-callout text-secondary" data-variant={variant} role="table" aria-label="Songs">
       {variant === 'playlist' && <Header showAlbum={showAlbum} />}
-      <div ref={container}>
+      <div ref={container} role="rowgroup">
         {virtual ? (
           <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
             {items.map((item) => {
@@ -429,6 +471,7 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
                   <Row
                     track={t}
                     variant={variant}
+                    virtual
                     showAlbum={showAlbum}
                     position={item.index + 1}
                     fallbackArtwork={fallbackArtwork}
@@ -452,7 +495,7 @@ export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, o
             const scId = isSoundCloudKey(track.videoId) ? soundCloudTrackIdOf(track.videoId) : null;
             return (
               <Row
-                key={`${track.videoId}-${i}`}
+                key={rowKeys[i]!}
                 track={track}
                 variant={variant}
                 showAlbum={showAlbum}

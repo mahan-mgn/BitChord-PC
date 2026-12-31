@@ -23,6 +23,7 @@ import {
 import { useSoundCloudLocalHistory } from '@/data/soundcloud/localHistory';
 import { retryPendingSoundCloudPlays } from '@/playback/historyReporting';
 import {
+  createTempSoundCloudPlaylistId,
   useCreateSoundCloudPlaylist,
   useInfiniteSoundCloudLikedTracks,
   useInfiniteSoundCloudReposts,
@@ -55,21 +56,19 @@ function CreateSoundCloudPlaylistDialog({ onClose }: { onClose: () => void }) {
 
   const submit = () => {
     const trimmed = title.trim();
-    if (!trimmed || create.isPending) return;
+    if (!trimmed) return;
+    const tempId = createTempSoundCloudPlaylistId();
+    onClose();
     create.mutate(
-      { title: trimmed, sharing },
+      { title: trimmed, sharing, tempId },
       {
-        onSuccess: (pl) => {
-          toast(`Created “${pl.title}”`);
-          onClose();
-          navigate(`/soundcloud/playlist/${encodeURIComponent(pl.id)}`);
-        },
         onError: (err) => {
           const msg = err instanceof Error && err.message.trim() ? err.message : 'Couldn’t create playlist';
           toast(msg);
         },
       },
     );
+    navigate(`/soundcloud/playlist/${encodeURIComponent(tempId)}`);
   };
 
   return (
@@ -84,19 +83,14 @@ function CreateSoundCloudPlaylistDialog({ onClose }: { onClose: () => void }) {
             tone="primary"
             type="submit"
             className="!bg-[#ff5500] hover:!bg-[#ff661a]"
-            disabled={!title.trim() || create.isPending}
+            disabled={!title.trim()}
           >
-            {create.isPending ? 'Creating…' : 'Create'}
+            Create
           </DialogButton>
         </>
       }
     >
       <div className="flex flex-col gap-3">
-        {create.isPending && (
-          <p className="type-caption-1 text-secondary" role="status">
-            Creating playlist on SoundCloud — this can take a few seconds…
-          </p>
-        )}
         <input
           className={`${dialogField} focus-visible:ring-[#ff5500]/60`}
           type="text"

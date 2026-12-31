@@ -318,7 +318,6 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                   type="button"
                   aria-pressed={liked}
                   aria-label={liked ? 'Unlike track' : 'Like track'}
-                  disabled={setLike.isPending}
                   onClick={() =>
                     setLike.mutate(
                       { trackId: scTrack.id, liked: !liked },
@@ -330,7 +329,7 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                   }
                   className={
                     liked
-                      ? 'grid size-9 place-items-center rounded-full border-[0.75px] border-[#ff5500]/50 bg-[#ff5500]/22 text-[#ff6d26] transition-colors disabled:opacity-40 enabled:hover:bg-[#ff5500]/30'
+                      ? 'grid size-9 place-items-center rounded-full border-[0.75px] border-[#ff5500]/50 bg-[#ff5500]/22 text-[#ff6d26] transition-colors enabled:hover:bg-[#ff5500]/30'
                       : detailButton.circle
                   }
                 >
@@ -343,7 +342,6 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                   type="button"
                   aria-pressed={reposted}
                   aria-label={reposted ? 'Remove repost' : 'Repost track'}
-                  disabled={setRepost.isPending}
                   onClick={() =>
                     setRepost.mutate(
                       { trackId: scTrack.id, reposted: !reposted },
@@ -355,7 +353,7 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
                   }
                   className={
                     reposted
-                      ? 'grid size-9 place-items-center rounded-full border-[0.75px] border-[#ff5500]/50 bg-[#ff5500]/22 text-[#ff6d26] transition-colors disabled:opacity-40 enabled:hover:bg-[#ff5500]/30'
+                      ? 'grid size-9 place-items-center rounded-full border-[0.75px] border-[#ff5500]/50 bg-[#ff5500]/22 text-[#ff6d26] transition-colors enabled:hover:bg-[#ff5500]/30'
                       : detailButton.circle
                   }
                 >
@@ -438,7 +436,6 @@ function BehindTrackContent({ scTrack, trackId }: { scTrack: SoundCloudTrack; tr
               <button
                 type="button"
                 aria-pressed={following}
-                disabled={setFollow.isPending}
                 onClick={() =>
                   setFollow.mutate(
                     { userId: scTrack.artistId!, following: !following },
