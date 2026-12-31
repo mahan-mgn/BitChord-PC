@@ -19,18 +19,77 @@ import type {
 import { installSoundCloudFetchRule } from './rules';
 
 const API_BASE = 'https://api-v2.soundcloud.com';
+const ALLOWED_API_HOST = 'api-v2.soundcloud.com';
+const ALLOWED_TRANSCODING_HOSTS = new Set<string>([ALLOWED_API_HOST]);
 const WEB_BASE = 'https://soundcloud.com';
 const STORAGE_CLIENT_ID = 'soundcloud.clientId';
 const STORAGE_CONNECTED = 'soundcloud.connected';
+/**
+ * SECURITY NOTE: In browser extensions there is no OS keychain API (like Electron's
+ * safeStorage), so `browser.storage.local` holds a copy scoped to the extension origin.
+ * On desktop, Chromium's cookie jar is the authoritative session store and `safeStorage`
+ * would only be needed if persisting tokens outside the cookie jar. Whenever the browser
+ * `oauth_token` cookie disappears, `forgetCookieSession()` clears this key immediately.
+ */
 const STORAGE_OAUTH_TOKEN = 'soundcloud.oauthToken';
 const STORAGE_CACHED_USER = 'soundcloud.user';
 const CLIENT_ID_TTL_MS = 6 * 60 * 60_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 
+export function parseAllowedApiUrl(raw: string | null | undefined): URL | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.hostname.toLowerCase() !== ALLOWED_API_HOST) return null;
+    if (parsed.port && parsed.port !== '443') return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeApiCursor(raw: string | null | undefined): string | null {
+  return parseAllowedApiUrl(raw)?.toString() ?? null;
+}
+
+function nextApiCursor(
+  rawItems: readonly unknown[] | undefined,
+  rawNextHref: string | null | undefined,
+  currentCursor: string | null,
+): string | null {
+  if (!rawItems || rawItems.length === 0) return null;
+  const candidate = normalizeApiCursor(rawNextHref);
+  if (!candidate || candidate === currentCursor) return null;
+  return candidate;
+}
+
+export function isAllowedTranscodingUrl(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:') return false;
+    if (!ALLOWED_TRANSCODING_HOSTS.has(parsed.hostname.toLowerCase())) return false;
+    if (parsed.port && parsed.port !== '443') return false;
+    if (parsed.username || parsed.password) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class SoundCloudAuthError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'SoundCloudAuthError';
+  }
+}
+
+export class SoundCloudOutcomeUnknownError extends Error {
+  constructor(message = 'SoundCloud request outcome is unknown — verify before retrying') {
+    super(message);
+    this.name = 'SoundCloudOutcomeUnknownError';
   }
 }
 
@@ -54,6 +113,8 @@ export interface WebRequestInput {
 export interface WebRequestResponse {
   status: number;
   body: string;
+  /** Set when the executor proves the request was never transmitted. */
+  notSent?: boolean;
 }
 
 export type WebRequestExecutor = (request: WebRequestInput) => Promise<WebRequestResponse | null>;
@@ -310,16 +371,37 @@ async function saveUser(user: SoundCloudAuthState['user']): Promise<void> {
   }
 }
 
+/** Clears the persisted token and cached profile when the browser `oauth_token` cookie is removed. */
+export async function forgetCookieSession(): Promise<void> {
+  invalidateSession();
+  await saveToken(null);
+  await saveUser(null);
+}
+
 /** Saves an updated SoundCloud `oauth_token` cookie value for persistent sign-in. */
 export async function rememberCookieToken(raw: string | null | undefined): Promise<void> {
   const token = normalizeOAuthToken(raw);
-  if (!token) return;
+  if (!token) {
+    await forgetCookieSession();
+    return;
+  }
   const previous = await readSavedToken();
   await saveToken(token);
   if (previous && previous !== token) {
     invalidateSession();
     await saveUser(null);
   }
+}
+
+/** Reconciles stored auth state with the live browser `oauth_token` cookie jar. */
+export async function syncCookieSession(): Promise<SoundCloudAuthState> {
+  const liveToken = await oauthCookie();
+  if (liveToken) {
+    await rememberCookieToken(liveToken);
+  } else {
+    await forgetCookieSession();
+  }
+  return authState();
 }
 
 function invalidateLibraryCache(): void {
@@ -540,21 +622,22 @@ async function oauthCookie(): Promise<string | null> {
 }
 
 async function effectiveToken(allowRefresh = true): Promise<string | null> {
-  let token: string | null = null;
   const cookieToken = await oauthCookie();
-  if (cookieToken) {
-    const saved = await readSavedToken();
-    if (saved !== cookieToken) {
-      await saveToken(cookieToken);
-      if (saved) {
-        invalidateSession();
-        await saveUser(null);
-      }
-    }
-    token = cookieToken;
-  } else {
-    token = await readSavedToken();
+  if (!cookieToken) {
+    // Browser cookie is authoritative: when signed out of SoundCloud in the browser,
+    // immediately clear any stored token/profile instead of continuing as the old account.
+    await forgetCookieSession();
+    return null;
   }
+  const saved = await readSavedToken();
+  if (saved !== cookieToken) {
+    await saveToken(cookieToken);
+    if (saved) {
+      invalidateSession();
+      await saveUser(null);
+    }
+  }
+  const token = cookieToken;
 
   if (allowRefresh && token && sessionRefresher && isTokenExpiredOrExpiring(token)) {
     const refreshed = await tryRefreshSession(token);
@@ -724,11 +807,25 @@ async function apiRequest<T>(
       }
       throw error;
     }
-    const url = new URL(pathOrUrl.startsWith('http') ? pathOrUrl : `${API_BASE}${pathOrUrl}`);
+    const trimmedTarget = pathOrUrl.trim();
+    const looksAbsolute = /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmedTarget) || trimmedTarget.startsWith('//');
+    const url = looksAbsolute
+      ? parseAllowedApiUrl(trimmedTarget)
+      : trimmedTarget.startsWith('/')
+        ? parseAllowedApiUrl(`${API_BASE}${trimmedTarget}`)
+        : null;
+    if (!url) {
+      throw new Error('SoundCloud API request blocked: disallowed host or protocol');
+    }
     url.searchParams.set('client_id', clientId);
     const resolvedParams = typeof params === 'function' ? params(clientId) : params;
     for (const [k, v] of Object.entries(resolvedParams)) {
       if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
+    }
+
+    const finalUrl = parseAllowedApiUrl(url.toString());
+    if (!finalUrl) {
+      throw new Error('SoundCloud API request blocked: disallowed host or protocol');
     }
 
     const headers: Record<string, string> = { Accept: 'application/json' };
@@ -742,18 +839,27 @@ async function apiRequest<T>(
       requestBody = JSON.stringify(body);
     }
 
+    const isIdempotent = method === 'GET' || method === 'PUT' || method === 'DELETE';
     let status: number;
     let text: string;
-    const bridgeResult =
-      preferWebSession && method !== 'GET' && withAuth && token && webRequestExecutor
-        ? await webRequestExecutor({ method, url: url.toString(), headers, body: requestBody }).catch(() => null)
-        : null;
+    const shouldUseExecutor = Boolean(preferWebSession && method !== 'GET' && withAuth && token && webRequestExecutor);
+    const bridgeResult = shouldUseExecutor
+      ? await webRequestExecutor!({ method, url: finalUrl.toString(), headers, body: requestBody }).catch(() => null)
+      : null;
 
-    if (bridgeResult) {
+    if (shouldUseExecutor && bridgeResult === null) {
+      // The executor may have transmitted the request before failing/timing out.
+      // Never silently repeat it via direct fetch().
+      throw new SoundCloudOutcomeUnknownError(
+        'SoundCloud request timed out with an unknown outcome — please verify before retrying',
+      );
+    }
+
+    if (bridgeResult && !bridgeResult.notSent) {
       status = bridgeResult.status;
       text = bridgeResult.body;
     } else {
-      const res = await fetch(url.toString(), {
+      const res = await fetch(finalUrl.toString(), {
         method,
         credentials: method !== 'GET' && withAuth && token ? 'include' : 'omit',
         headers,
@@ -772,6 +878,13 @@ async function apiRequest<T>(
           : parseApiErrorMessage(status, text);
         if (challengeUrl) throw new SoundCloudChallengeError(msg, challengeUrl);
         throw new Error(msg);
+      }
+      if (!isIdempotent) {
+        // Do not auto-retry non-idempotent POST requests after they were sent.
+        if (status === 401 && token) {
+          throw new SoundCloudAuthError('SoundCloud session expired — please verify before retrying');
+        }
+        throw new Error(parseApiErrorMessage(status, text));
       }
       if (status === 401 && withAuth && token && sessionRefresher) {
         const refreshed = await tryRefreshSession(token);
@@ -935,6 +1048,10 @@ export async function search(
   if (kind === 'users') return { tracks: [], albums: [], playlists: [], users: await fetchUsers() };
 
   const settled = await Promise.allSettled([fetchTracks(), fetchAlbums(), fetchPlaylists(), fetchUsers()]);
+  const challenge = settled.find(
+    (r): r is PromiseRejectedResult => r.status === 'rejected' && r.reason instanceof SoundCloudChallengeError,
+  );
+  if (challenge) throw challenge.reason;
   const allFailed = settled.every((r) => r.status === 'rejected');
   if (allFailed) {
     throw (settled.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason ??
@@ -955,7 +1072,7 @@ export async function suggestions(query: string, limit = 8): Promise<string[]> {
     '/search/queries',
     { q, limit },
     false,
-  ).catch(() => ({ collection: [] }));
+  );
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of res.collection ?? []) {
@@ -1027,6 +1144,7 @@ export async function stream(trackId: string, format: SoundCloudStreamFormat = '
     .sort((a, b) => rankTranscoding(b, format) - rankTranscoding(a, format));
 
   for (const t of transcodings) {
+    if (!isAllowedTranscodingUrl(t.url)) continue;
     try {
       const answered = await apiGetPublic<{ url?: string }>(
         t.url!,
@@ -1070,8 +1188,8 @@ async function fetchPaged<T>(
     );
     const items = res.collection ?? [];
     out.push(...items);
-    const candidate = res.next_href?.trim() || null;
-    if (!candidate || !candidate.startsWith(API_BASE) || seenHrefs.has(candidate) || items.length === 0) break;
+    const candidate = normalizeApiCursor(res.next_href);
+    if (!candidate || seenHrefs.has(candidate) || items.length === 0) break;
     seenHrefs.add(candidate);
     nextUrl = candidate;
   }
@@ -1088,7 +1206,7 @@ export async function playlist(
     if (!auth.signedIn || !auth.user) throw new SoundCloudAuthError('Sign in to SoundCloud to view Liked Tracks');
     if (cursor !== undefined || limit !== undefined) {
       const effectiveLimit = limit ?? 50;
-      const safeCursor = cursor?.trim().startsWith(API_BASE) ? cursor.trim() : null;
+      const safeCursor = normalizeApiCursor(cursor);
       const path = safeCursor ?? `/users/${encodeURIComponent(auth.user.id)}/track_likes`;
       const params = safeCursor ? {} : { limit: effectiveLimit, linked_partitioning: 1 };
       const res = await apiGet<{ collection?: Array<{ track?: RawTrack }>; next_href?: string | null }>(
@@ -1104,8 +1222,7 @@ export async function playlist(
           seen.add(t.id);
           return true;
         });
-      let nextHref =
-        tracks.length > 0 && res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
+      let nextHref = nextApiCursor(res.collection, res.next_href, safeCursor);
       let totalLikes = tracks.length;
       if (!safeCursor && nextHref) {
         const me = await apiGet<{ likes_count?: number }>(`/users/${encodeURIComponent(auth.user.id)}`, {}, true).catch(
@@ -1305,16 +1422,32 @@ export async function user(userId: string): Promise<{
       throw error;
     }
   };
+  const sectionErrors: unknown[] = [];
+  const captureSection = async <T,>(promise: Promise<T>): Promise<T> => {
+    try {
+      return await promise;
+    } catch (error) {
+      if (error instanceof SoundCloudChallengeError) throw error;
+      sectionErrors.push(error);
+      return [] as unknown as T;
+    }
+  };
   const [rawUser, rawTopTracks, rawTracks, rawPlaylists, rawLikes, rawReposts] = await Promise.all([
     apiGetPublic<RawUser>(`/users/${encodedId}`),
     apiGetPublic<{ collection?: RawTrack[] }>(`/users/${encodedId}/toptracks`, { limit: 25 })
       .then((r) => r.collection ?? [])
-      .catch(() => [] as RawTrack[]),
-    fetchPublicPaged<RawTrack>(`/users/${encodedId}/tracks`, 3).catch(() => [] as RawTrack[]),
-    fetchPublicPaged<RawPlaylist>(`/users/${encodedId}/playlists`, 2).catch(() => [] as RawPlaylist[]),
-    fetchPublicPaged<RawActivityEntry>(`/users/${encodedId}/likes`, 1).catch(() => [] as RawActivityEntry[]),
-    fetchPublicPaged<RawActivityEntry>(`/stream/users/${encodedId}/reposts`, 1).catch(() => [] as RawActivityEntry[]),
+      .catch((error) => {
+        if (error instanceof SoundCloudChallengeError) throw error;
+        return [] as RawTrack[];
+      }),
+    captureSection(fetchPublicPaged<RawTrack>(`/users/${encodedId}/tracks`, 3)),
+    captureSection(fetchPublicPaged<RawPlaylist>(`/users/${encodedId}/playlists`, 2)),
+    captureSection(fetchPublicPaged<RawActivityEntry>(`/users/${encodedId}/likes`, 1)),
+    captureSection(fetchPublicPaged<RawActivityEntry>(`/stream/users/${encodedId}/reposts`, 1)),
   ]);
+  if (sectionErrors.length === 4) {
+    throw sectionErrors[0];
+  }
   const seenTop = new Set<string>();
   const topTracks = rawTopTracks
     .map(mapTrack)
@@ -1398,21 +1531,38 @@ export async function resolve(targetUrl: string): Promise<SoundCloudResolved | n
 export async function playlists(): Promise<SoundCloudPlaylist[]> {
   const auth = await authState();
   if (!auth.signedIn || !auth.user) throw new SoundCloudAuthError('Not signed in to SoundCloud');
+  const playlistErrors: unknown[] = [];
+  const capturePlaylistSource = async <T,>(promise: Promise<T>): Promise<T> => {
+    try {
+      return await promise;
+    } catch (error) {
+      if (error instanceof SoundCloudChallengeError) throw error;
+      playlistErrors.push(error);
+      return [] as unknown as T;
+    }
+  };
   const [libraryItems, userPlaylists, meDetails] = await Promise.all([
-    fetchPaged<{ playlist?: RawPlaylist; system_playlist?: RawPlaylist }>(
-      '/me/library/all',
-      { limit: 200 },
-      true,
-      5,
-    ).catch(() => [] as { playlist?: RawPlaylist; system_playlist?: RawPlaylist }[]),
-    fetchPaged<RawPlaylist>(
-      `/users/${encodeURIComponent(auth.user.id)}/playlists`,
-      { limit: 200 },
-      true,
-      5,
-    ).catch(() => [] as RawPlaylist[]),
+    capturePlaylistSource(
+      fetchPaged<{ playlist?: RawPlaylist; system_playlist?: RawPlaylist }>(
+        '/me/library/all',
+        { limit: 200 },
+        true,
+        5,
+      ),
+    ),
+    capturePlaylistSource(
+      fetchPaged<RawPlaylist>(
+        `/users/${encodeURIComponent(auth.user.id)}/playlists`,
+        { limit: 200 },
+        true,
+        5,
+      ),
+    ),
     apiGet<{ likes_count?: number }>(`/users/${encodeURIComponent(auth.user.id)}`, {}, true).catch(() => null),
   ]);
+  if (playlistErrors.length === 2) {
+    throw playlistErrors[0];
+  }
 
   const seen = new Set<string>();
   const likesCount =
@@ -1533,21 +1683,36 @@ export async function libraryState(refresh = false): Promise<SoundCloudLibrarySt
     const seenHrefs = new Set<string>();
     let nextUrl: string | null = path;
     for (let page = 0; page < 25 && nextUrl; page++) {
+      const currentCursor = page === 0 ? null : nextUrl;
       const res: { collection?: (string | number)[]; next_href?: string | null } = await apiGet<{
         collection?: (string | number)[];
         next_href?: string | null;
-      }>(nextUrl, page === 0 ? { limit, linked_partitioning: 1 } : {}, true).catch(() => ({ collection: [] }));
+      }>(nextUrl, page === 0 ? { limit, linked_partitioning: 1 } : {}, true).catch((err) => {
+        if (page === 0 || err instanceof SoundCloudChallengeError) throw err;
+        return { collection: [] as (string | number)[] };
+      });
       const items = res.collection ?? [];
       for (const id of items) {
         const s = String(id).trim();
         if (s) out.push(s);
       }
-      const candidate = res.next_href?.trim() || null;
-      if (!candidate || !candidate.startsWith(API_BASE) || seenHrefs.has(candidate) || items.length === 0) break;
+      const candidate = nextApiCursor(items, res.next_href, currentCursor);
+      if (!candidate || seenHrefs.has(candidate)) break;
       seenHrefs.add(candidate);
       nextUrl = candidate;
     }
     return [...new Set(out)];
+  };
+
+  const ownedErrors: unknown[] = [];
+  const captureOwned = async <T,>(promise: Promise<T>): Promise<T> => {
+    try {
+      return await promise;
+    } catch (error) {
+      if (error instanceof SoundCloudChallengeError) throw error;
+      ownedErrors.push(error);
+      return [] as unknown as T;
+    }
   };
 
   const [
@@ -1566,13 +1731,12 @@ export async function libraryState(refresh = false): Promise<SoundCloudLibrarySt
     fetchIds('/me/system_playlist_likes/urns'),
     fetchIds('/me/playlist_reposts/ids', 200),
     fetchIds(`/users/${encodeURIComponent(userId)}/followings/ids`),
-    fetchPaged<RawPlaylist>(`/users/${encodeURIComponent(userId)}/playlists`, { limit: 200 }, true, 10).catch(
-      () => [] as RawPlaylist[],
-    ),
-    fetchPaged<{ playlist?: RawPlaylist }>('/me/library/all', { limit: 200 }, true, 5).catch(
-      () => [] as { playlist?: RawPlaylist }[],
-    ),
+    captureOwned(fetchPaged<RawPlaylist>(`/users/${encodeURIComponent(userId)}/playlists`, { limit: 200 }, true, 10)),
+    captureOwned(fetchPaged<{ playlist?: RawPlaylist }>('/me/library/all', { limit: 200 }, true, 5)),
   ]);
+  if (ownedErrors.length === 2) {
+    throw ownedErrors[0];
+  }
   const likedPlaylistIds = [...new Set([...regularLikedPlaylistIds, ...systemLikedPlaylistUrns])];
 
   const ownedFromLibrary = libraryItems
@@ -1621,6 +1785,12 @@ export async function charts(
   offset = 0,
 ): Promise<SoundCloudChartsResult> {
   const slug = genre.replace(/^soundcloud:genres:/, '') || 'all-music';
+  let lastError: unknown = null;
+  const captureChartError = (err: unknown): null => {
+    if (err instanceof SoundCloudChallengeError) throw err;
+    lastError = err;
+    return null;
+  };
 
   // 1. Live SoundCloud /charts currently serves kind=trending for all-music (kind=top & genre charts return 404).
   if (slug === 'all-music' && kind === 'trending') {
@@ -1628,10 +1798,11 @@ export async function charts(
       '/charts',
       { kind: 'trending', genre: 'soundcloud:genres:all-music', limit, offset, linked_partitioning: 1 },
       false,
-    ).catch(() => null);
+    ).catch(captureChartError);
     const tracks = dedupeChartTracks(res?.collection);
+    const rawCount = res?.collection?.length ?? 0;
     if (tracks.length > 0) {
-      return { tracks, nextOffset: res?.next_href ? offset + tracks.length : null };
+      return { tracks, nextOffset: res?.next_href && rawCount > 0 ? offset + rawCount : null };
     }
   }
 
@@ -1641,7 +1812,7 @@ export async function charts(
       `/featured_tracks/${encodeURIComponent(kind)}/${encodeURIComponent(slug)}`,
       { limit },
       false,
-    ).catch(() => null);
+    ).catch(captureChartError);
     const rawEntries = (featured?.collection ?? []).map((entry) => entry.track ?? entry);
     if (rawEntries.length > 0) {
       const hydrated = await hydrateTracks(rawEntries);
@@ -1653,8 +1824,9 @@ export async function charts(
       });
       if (tracks.length > 0) {
         const sliced = tracks.slice(0, limit);
-        const hasMore = Boolean(featured?.next_href) || sliced.length >= limit;
-        return { tracks: sliced, nextOffset: hasMore ? offset + sliced.length : null };
+        // Only advertise a next page when /featured_tracks itself reports next_href;
+        // do not silently switch sources to /search/tracks on page 2.
+        return { tracks: sliced, nextOffset: featured?.next_href ? offset + rawEntries.length : null };
       }
     }
   }
@@ -1672,7 +1844,7 @@ export async function charts(
           linked_partitioning: 1,
         };
 
-  let res = await apiGetPublic<RawChartCollection>('/search/tracks', searchParams).catch(() => null);
+  let res = await apiGetPublic<RawChartCollection>('/search/tracks', searchParams).catch(captureChartError);
   let tracks = dedupeChartTracks(res?.collection);
 
   if (!tracks.length && slug !== 'all-music') {
@@ -1680,7 +1852,7 @@ export async function charts(
     res = await apiGetPublic<RawChartCollection>(
       '/search/tracks',
       { q: fallbackQuery, sort: 'popular', limit, offset, linked_partitioning: 1 },
-    ).catch(() => null);
+    ).catch(captureChartError);
     tracks = dedupeChartTracks(res?.collection);
   }
 
@@ -1689,12 +1861,17 @@ export async function charts(
       '/charts',
       { kind: 'trending', genre: 'soundcloud:genres:all-music', limit, offset, linked_partitioning: 1 },
       false,
-    ).catch(() => null);
+    ).catch(captureChartError);
     tracks = dedupeChartTracks(trendingFallback?.collection);
     res = trendingFallback;
   }
 
-  const nextOffset = res?.next_href && tracks.length > 0 ? offset + tracks.length : null;
+  if (!tracks.length && lastError) {
+    throw lastError;
+  }
+
+  const rawCount = res?.collection?.length ?? 0;
+  const nextOffset = res?.next_href && rawCount > 0 ? offset + rawCount : null;
   return { tracks, nextOffset };
 }
 
@@ -1704,13 +1881,12 @@ export async function streamFeed(
 ): Promise<SoundCloudStreamFeedResult> {
   const auth = await authState().catch(() => null);
   if (!auth?.signedIn || !auth.user) return { tracks: [], playlists: [], nextHref: null };
-  const safeCursor = cursor?.trim().startsWith(API_BASE) ? cursor.trim() : null;
+  const safeCursor = normalizeApiCursor(cursor);
   const path = safeCursor ?? '/stream';
   const params = safeCursor ? {} : { limit, linked_partitioning: 1 };
   const res = await apiGet<{ collection?: RawActivityEntry[]; next_href?: string | null }>(path, params, true);
   const collected = collectActivity(res.collection);
-  const hasItems = collected.tracks.length > 0 || collected.playlists.length > 0;
-  const nextHref = hasItems && res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
+  const nextHref = nextApiCursor(res.collection, res.next_href, safeCursor);
   return { ...collected, nextHref };
 }
 
@@ -1752,17 +1928,14 @@ export async function reposts(
 ): Promise<SoundCloudStreamFeedResult> {
   const auth = await authState().catch(() => null);
   if (!auth?.signedIn || !auth.user) return { tracks: [], playlists: [], nextHref: null };
-  const safeCursor = cursor?.trim().startsWith(API_BASE) ? cursor.trim() : null;
+  const safeCursor = normalizeApiCursor(cursor);
   let result: SoundCloudStreamFeedResult;
   if (cursor !== undefined || limit !== undefined) {
     const path = safeCursor ?? `/stream/users/${encodeURIComponent(auth.user.id)}/reposts`;
     const params = safeCursor ? {} : { limit: limit ?? 35, linked_partitioning: 1 };
-    const res = await apiGet<{ collection?: RawActivityEntry[]; next_href?: string | null }>(path, params, true).catch(
-      () => ({ collection: [] as RawActivityEntry[], next_href: null }),
-    );
+    const res = await apiGet<{ collection?: RawActivityEntry[]; next_href?: string | null }>(path, params, true);
     const collected = collectActivity(res.collection);
-    const hasItems = collected.tracks.length > 0 || collected.playlists.length > 0;
-    const nextHref = hasItems && res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
+    const nextHref = nextApiCursor(res.collection, res.next_href, safeCursor);
     result = { ...collected, nextHref };
   } else {
     const entries = await fetchPaged<RawActivityEntry>(
@@ -1770,7 +1943,7 @@ export async function reposts(
       {},
       true,
       5,
-    ).catch(() => [] as RawActivityEntry[]);
+    );
     result = { ...collectActivity(entries), nextHref: null };
   }
 
@@ -1855,7 +2028,7 @@ async function fetchUserRelationPage(
   limit = 30,
   cursor?: string | null,
 ): Promise<SoundCloudUsersPage> {
-  const safeCursor = cursor?.trim().startsWith(API_BASE) ? cursor.trim() : null;
+  const safeCursor = normalizeApiCursor(cursor);
   const path = safeCursor ?? `/users/${encodeURIComponent(userId)}/${relation}`;
   const params = safeCursor ? {} : { limit, linked_partitioning: 1 };
   const res = await apiGetPublic<{ collection?: RawUser[]; next_href?: string | null }>(path, params);
@@ -1865,7 +2038,7 @@ async function fetchUserRelationPage(
     seen.add(u.id);
     return true;
   });
-  const nextHref = users.length > 0 && res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
+  const nextHref = nextApiCursor(res.collection, res.next_href, safeCursor);
   return { users, nextHref };
 }
 
@@ -1985,7 +2158,7 @@ export async function comments(
   limit = 60,
   cursor?: string | null,
 ): Promise<SoundCloudCommentsResult> {
-  const safeCursor = cursor?.trim().startsWith(API_BASE) ? cursor.trim() : null;
+  const safeCursor = normalizeApiCursor(cursor);
   const path = safeCursor ?? `/tracks/${encodeURIComponent(trackId)}/comments`;
   const params = safeCursor ? {} : { limit, threaded: 0, linked_partitioning: 1 };
   const res = await apiGetPublic<{ collection?: RawComment[]; next_href?: string | null }>(path, params);
@@ -2004,7 +2177,7 @@ export async function comments(
       createdAt: raw.created_at?.trim() || null,
     });
   }
-  const nextHref = mapped.length > 0 && res.next_href?.trim().startsWith(API_BASE) ? res.next_href.trim() : null;
+  const nextHref = nextApiCursor(res.collection, res.next_href, safeCursor);
   return { comments: mapped, nextHref };
 }
 
@@ -2014,8 +2187,9 @@ export async function postComment(
   timestampMs?: number | null,
 ): Promise<SoundCloudComment> {
   const me = await requireAuthUser();
-  const text = body.trim().slice(0, 1000);
+  const text = body.trim();
   if (!text) throw new Error('Comment cannot be empty');
+  if (text.length > 1000) throw new Error('Comment cannot exceed 1000 characters');
   const formParams: Record<string, string> = { body: text };
   if (typeof timestampMs === 'number' && Number.isFinite(timestampMs) && timestampMs >= 0) {
     formParams.timestamp = String(Math.round(timestampMs));
@@ -2232,12 +2406,26 @@ export async function updatePlaylistTracks(
   opts: { trackIds?: string[]; addTrackIds?: string[]; removeTrackId?: string },
 ): Promise<SoundCloudPlaylist> {
   await requireAuthUser();
+  // Always read the current playlist before PUTting a full replacement list so
+  // we refuse to overwrite a playlist whose server response is truncated.
+  const existing = await apiGet<RawPlaylist>(`/playlists/${encodeURIComponent(playlistId)}`, {}, true);
+  const rawTracks = existing.tracks ?? [];
+  const rawCount =
+    typeof existing.track_count === 'number' && Number.isFinite(existing.track_count)
+      ? existing.track_count
+      : null;
+  const existingIds = rawTracks.map((t) => String(t.id ?? '')).filter(Boolean);
+  if ((rawCount !== null && rawTracks.length < rawCount) || existingIds.length < rawTracks.length) {
+    throw new Error(
+      `Cannot edit this playlist safely because SoundCloud returned an incomplete track list (${existingIds.length} of ${rawCount ?? rawTracks.length} tracks).`,
+    );
+  }
+
   let nextIds: string[];
-  if (opts.trackIds) {
+  if (opts.trackIds !== undefined) {
     nextIds = opts.trackIds;
   } else {
-    const existing = await apiGet<RawPlaylist>(`/playlists/${encodeURIComponent(playlistId)}`, {}, true);
-    nextIds = (existing.tracks ?? []).map((t) => String(t.id ?? '')).filter(Boolean);
+    nextIds = [...existingIds];
     if (opts.addTrackIds?.length) {
       const present = new Set(nextIds);
       for (const id of opts.addTrackIds) {
@@ -2268,7 +2456,7 @@ export async function updatePlaylistTracks(
   if (sparse) {
     const fresh = await playlist(playlistId).catch(() => null);
     if (fresh && (nextIds.length === 0 || (fresh.tracks?.length ?? 0) > 0 || fresh.trackCount > 0)) {
-      return fresh;
+      return nextIds.length === 0 ? { ...fresh, tracks: [], trackCount: 0 } : fresh;
     }
   }
   const tracks = await hydrateTracks(res?.tracks ?? []);
@@ -2277,8 +2465,8 @@ export async function updatePlaylistTracks(
   return {
     ...mapped,
     artworkUrl: playlistArtwork(res, tracks),
-    trackCount: tracks.length || mapped.trackCount,
-    tracks,
+    trackCount: nextIds.length === 0 ? 0 : (tracks.length || mapped.trackCount),
+    tracks: nextIds.length === 0 ? [] : tracks,
   };
 }
 
@@ -2318,7 +2506,17 @@ export async function renamePlaylist(
 
 export async function deletePlaylist(playlistId: string): Promise<{ ok: boolean }> {
   await requireAuthUser();
-  await apiRequest('DELETE', `/playlists/${encodeURIComponent(playlistId)}`, {}, true);
+  try {
+    await apiRequest('DELETE', `/playlists/${encodeURIComponent(playlistId)}`, {}, true);
+  } catch (err) {
+    // SoundCloud read replicas can briefly lag after deletion, so a repeat DELETE
+    // or a delete of an already-removed playlist returns 404.
+    if (isNotFoundError(err)) {
+      invalidateLibraryCache();
+      return { ok: true };
+    }
+    throw err;
+  }
   invalidateLibraryCache();
   return { ok: true };
 }

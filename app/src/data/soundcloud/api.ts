@@ -36,6 +36,30 @@ const trackMetaCache = new Map<string, SoundCloudTrack>();
 /** Cached per-playlist/album SoundCloud metadata for instant optimistic library/repost/profile updates. */
 const playlistMetaCache = new Map<string, SoundCloudPlaylist>();
 
+/** Short-lived tombstones preventing eventually-consistent SoundCloud list refetches from resurrecting a just-deleted playlist. */
+const DELETED_PLAYLIST_TTL_MS = 60_000;
+const deletedPlaylistTombstones = new Map<string, number>();
+
+export function markSoundCloudPlaylistDeleted(playlistId: string): void {
+  if (!playlistId) return;
+  playlistMetaCache.delete(playlistId);
+  deletedPlaylistTombstones.set(playlistId, Date.now() + DELETED_PLAYLIST_TTL_MS);
+}
+
+export function clearSoundCloudPlaylistTombstone(playlistId: string): void {
+  deletedPlaylistTombstones.delete(playlistId);
+}
+
+export function filterDeletedSoundCloudPlaylists(list: SoundCloudPlaylist[]): SoundCloudPlaylist[] {
+  if (deletedPlaylistTombstones.size === 0) return list;
+  const now = Date.now();
+  for (const [id, expiresAt] of deletedPlaylistTombstones) {
+    if (expiresAt <= now) deletedPlaylistTombstones.delete(id);
+  }
+  if (deletedPlaylistTombstones.size === 0) return list;
+  return list.filter((pl) => !deletedPlaylistTombstones.has(pl.id));
+}
+
 export function rememberSoundCloudTrack(track: SoundCloudTrack): void {
   if (trackMetaCache.size > 10_000) trackMetaCache.clear();
   trackMetaCache.set(soundCloudTrackKey(track.id), track);
@@ -54,6 +78,21 @@ export function rememberSoundCloudPlaylist(playlist: SoundCloudPlaylist): void {
 
 export function getSoundCloudPlaylistMeta(playlistId: string): SoundCloudPlaylist | null {
   return playlistMetaCache.get(playlistId) ?? null;
+}
+
+/** Clears every SoundCloud metadata map and account-scoped query cache on sign-out or account switch. */
+export function resetSoundCloudAccountCaches(refetchActive = true): void {
+  trackMetaCache.clear();
+  playlistMetaCache.clear();
+  deletedPlaylistTombstones.clear();
+  const isAccountQuery = (query: { queryKey: readonly unknown[] }) =>
+    query.queryKey[0] === 'soundcloud' && query.queryKey[1] !== 'auth';
+  void queryClient.cancelQueries({ predicate: isAccountQuery });
+  if (refetchActive) {
+    void queryClient.resetQueries({ predicate: isAccountQuery });
+  } else {
+    queryClient.removeQueries({ predicate: isAccountQuery });
+  }
 }
 
 function bridge() {
@@ -515,8 +554,9 @@ export async function fetchSoundCloudUser(userId: string): Promise<{
 
 export async function fetchSoundCloudPlaylists(): Promise<SoundCloudPlaylist[]> {
   const res = await bridge().call('soundcloud.playlists', {}, { timeoutMs: 45_000 });
-  res.forEach(rememberSoundCloudPlaylist);
-  return res;
+  const visible = filterDeletedSoundCloudPlaylists(res);
+  visible.forEach(rememberSoundCloudPlaylist);
+  return visible;
 }
 
 export async function fetchSoundCloudSelections(): Promise<SoundCloudSelection[]> {
@@ -584,9 +624,10 @@ export async function fetchSoundCloudReposts(
     limit !== undefined || cursor !== undefined ? { limit, cursor } : {},
     { timeoutMs: 45_000 },
   );
+  const playlists = filterDeletedSoundCloudPlaylists(res.playlists);
   res.tracks.forEach(rememberSoundCloudTrack);
-  res.playlists.forEach(rememberSoundCloudPlaylist);
-  return res;
+  playlists.forEach(rememberSoundCloudPlaylist);
+  return { ...res, playlists };
 }
 
 export async function fetchSoundCloudFollowing(): Promise<SoundCloudUser[]> {
@@ -646,23 +687,23 @@ export async function postSoundCloudComment(
 }
 
 export async function setSoundCloudTrackLike(trackId: string, liked: boolean): Promise<{ ok: boolean }> {
-  return bridge().call('soundcloud.setTrackLike', { trackId, liked }, { timeoutMs: 15_000 });
+  return bridge().call('soundcloud.setTrackLike', { trackId, liked }, { timeoutMs: 30_000 });
 }
 
 export async function setSoundCloudTrackRepost(trackId: string, reposted: boolean): Promise<{ ok: boolean }> {
-  return bridge().call('soundcloud.setTrackRepost', { trackId, reposted }, { timeoutMs: 15_000 });
+  return bridge().call('soundcloud.setTrackRepost', { trackId, reposted }, { timeoutMs: 30_000 });
 }
 
 export async function setSoundCloudPlaylistLike(playlistId: string, liked: boolean): Promise<{ ok: boolean }> {
-  return bridge().call('soundcloud.setPlaylistLike', { playlistId, liked }, { timeoutMs: 15_000 });
+  return bridge().call('soundcloud.setPlaylistLike', { playlistId, liked }, { timeoutMs: 30_000 });
 }
 
 export async function setSoundCloudPlaylistRepost(playlistId: string, reposted: boolean): Promise<{ ok: boolean }> {
-  return bridge().call('soundcloud.setPlaylistRepost', { playlistId, reposted }, { timeoutMs: 15_000 });
+  return bridge().call('soundcloud.setPlaylistRepost', { playlistId, reposted }, { timeoutMs: 30_000 });
 }
 
 export async function setSoundCloudFollow(userId: string, following: boolean): Promise<{ ok: boolean }> {
-  return bridge().call('soundcloud.setFollow', { userId, following }, { timeoutMs: 15_000 });
+  return bridge().call('soundcloud.setFollow', { userId, following }, { timeoutMs: 30_000 });
 }
 
 export async function createSoundCloudPlaylist(

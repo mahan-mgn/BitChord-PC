@@ -86,9 +86,11 @@ function TrackHeroCard({
       <div
         role="button"
         tabIndex={0}
-        aria-label={`Play ${track.title} by ${track.artist}`}
+        aria-pressed={isCurrent && isPlaying}
+        aria-label={`${isCurrent && isPlaying ? 'Pause' : 'Play'} ${track.title} by ${track.artist}`}
         onClick={onPlay}
         onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             onPlay();

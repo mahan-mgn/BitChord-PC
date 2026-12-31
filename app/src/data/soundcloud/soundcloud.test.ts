@@ -239,7 +239,7 @@ describe('SoundCloud mappers, genres, and routes', () => {
     expect(mockBridgeCall).toHaveBeenLastCalledWith(
       'soundcloud.setTrackLike',
       { trackId: '2054032840', liked: true },
-      { timeoutMs: 15_000 },
+      { timeoutMs: 30_000 },
     );
 
     mockBridgeCall.mockResolvedValueOnce(SAMPLE_PLAYLIST);

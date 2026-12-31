@@ -51,7 +51,8 @@ function SoundCloudHomeFeed() {
   const scSignedIn = useSoundCloudSignedIn();
   const hidePreviews = useAddons((s) => s.hideSoundCloudPreviews);
   const [searchParams, setSearchParams] = useSearchParams();
-  const chip = searchParams.get('chip')?.trim() || 'all';
+  const rawChip = searchParams.get('chip')?.trim() || 'all';
+  const chip = SOUNDCLOUD_HOME_CHIPS.some((c) => c.id === rawChip) ? rawChip : 'all';
   const setChip = (next: string) => {
     setSearchParams(
       (prev) => {
@@ -351,10 +352,10 @@ function SoundCloudHomeFeed() {
           )}
           {topTracks.length > 0 && (
             <TrackShelf
-              title="Top 50 · All Music"
+              title="Top Charts · All Music"
               to="/soundcloud/genre/chart_top_all"
               tracks={topTracks}
-              source={{ title: 'Top 50 · All Music', type: 'home' }}
+              source={{ title: 'Top Charts · All Music', type: 'home' }}
             />
           )}
           {trendingTracks.length > 0 && (

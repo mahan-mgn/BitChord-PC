@@ -343,12 +343,9 @@ export function createCookieWatcher(
   let soundCloudCookieTimer: ReturnType<typeof setTimeout> | undefined;
   return (cookie, removed) => {
     if (soundcloud.isSessionCookie(cookie)) {
-      if (removed) return;
       clearTimeout(soundCloudCookieTimer);
       soundCloudCookieTimer = setTimeout(() => {
-        void soundcloud
-          .rememberCookieToken(cookie.value)
-          .then(() => soundcloud.authState())
+        void (removed ? soundcloud.syncCookieSession() : soundcloud.rememberCookieToken(cookie.value).then(() => soundcloud.syncCookieSession()))
           .then((data) => broadcast({ event: 'soundcloud.authState', data }))
           .catch((error: unknown) => console.warn('BitChord: reading the SoundCloud session failed', error));
       }, 1000);

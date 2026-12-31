@@ -24,6 +24,8 @@ vi.mock('@/state/player', () => ({
     return () => ended.delete(listener);
   },
 }));
+let scRecordPlayResult: { ok: boolean } | (() => Promise<{ ok: boolean }>) = { ok: true };
+let mockScUserId: string | null = null;
 const mockBridge = {
   call: async (method: string, params: Record<string, unknown>) => {
     if (method === 'soundcloud.recordPlay') {
@@ -31,7 +33,7 @@ const mockBridge = {
         trackId: String(params.trackId),
         contextUrn: (params.contextUrn as string | null | undefined) ?? null,
       });
-      return { ok: true };
+      return typeof scRecordPlayResult === 'function' ? await scRecordPlayResult() : scRecordPlayResult;
     }
     pings.push(String(params.url));
     return { status: 204 };
@@ -51,7 +53,9 @@ vi.mock('@/lib/queryClient', () => ({
   queryClient: {
     getQueryData: (key: unknown) =>
       Array.isArray(key) && key[0] === 'soundcloud'
-        ? undefined
+        ? mockScUserId
+          ? { signedIn: true, user: { id: mockScUserId, name: 'Alice' } }
+          : undefined
         : { info: { capabilities: ['yt.stats', 'soundcloud'] }, bridge: mockBridge },
     invalidateQueries: async (opts: { queryKey: unknown }) => {
       invalidatedKeys.push(opts.queryKey);
@@ -75,7 +79,8 @@ vi.mock('./youtube/innertube', () => ({
   }),
 }));
 
-const { startHistoryReporting } = await import('./historyReporting');
+const { startHistoryReporting, retryPendingSoundCloudPlays } = await import('./historyReporting');
+const { useSoundCloudLocalHistory } = await import('@/data/soundcloud/localHistory');
 const playbacks = () => pings.filter((u) => u.includes('/playback')).length;
 
 describe('history reporting', () => {
@@ -89,6 +94,9 @@ describe('history reporting', () => {
     audio.currentTime = 0;
     audio.ended = false;
     restoredPlayback = false;
+    scRecordPlayResult = { ok: true };
+    mockScUserId = null;
+    useSoundCloudLocalHistory.getState().clear('user-1');
     player.setState({ nowPlaying: null, status: 'idle', queue: [], index: 0 });
   });
 
@@ -188,6 +196,52 @@ describe('history reporting', () => {
       player.setState({ nowPlaying: { videoId: 'src:soundcloud::333444' }, status: 'playing' });
       await vi.advanceTimersByTimeAsync(2_000);
       expect(scPlays).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('P2 #18: flushes missed SoundCloud play once buffering ends', async () => {
+    vi.useFakeTimers();
+    try {
+      stop = startHistoryReporting();
+      player.setState({ nowPlaying: { videoId: 'src:soundcloud::777888' }, status: 'playing' });
+      await vi.advanceTimersByTimeAsync(500);
+      player.setState({ status: 'buffering' });
+      await vi.advanceTimersByTimeAsync(700);
+      expect(scPlays).toHaveLength(0);
+
+      player.setState({ status: 'playing' });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(scPlays).toHaveLength(1);
+      expect(scPlays[0]?.trackId).toBe('777888');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('P2 #18: marks server ok:false plays as pending, retries them, and reconciles with server history', async () => {
+    vi.useFakeTimers();
+    try {
+      mockScUserId = 'user-1';
+      scRecordPlayResult = { ok: false };
+      stop = startHistoryReporting();
+      player.setState({ nowPlaying: { videoId: 'src:soundcloud::555666', title: 'Track', artist: 'Artist' } as { videoId: string }, status: 'playing' });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(useSoundCloudLocalHistory.getState().pendingByUser['user-1']?.['555666']).toBeTruthy();
+
+      scRecordPlayResult = { ok: true };
+      const retryRes = await retryPendingSoundCloudPlays('user-1');
+      expect(retryRes).toEqual({ synced: 1, failed: 0 });
+      expect(useSoundCloudLocalHistory.getState().pendingByUser['user-1']).toBeUndefined();
+
+      // Reconcile clears pending entry when server history catches up.
+      useSoundCloudLocalHistory.getState().markPending('user-1', '999000', 'Server offline');
+      useSoundCloudLocalHistory.getState().reconcileWithServer('user-1', [
+        { id: '999000', title: 'Synced', artist: 'Artist', artistId: null, artistAvatarUrl: null, artworkUrl: null, durationSec: 120, permalinkUrl: null, genre: null, playbackCount: null, snipped: false },
+      ]);
+      expect(useSoundCloudLocalHistory.getState().pendingByUser['user-1']).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }

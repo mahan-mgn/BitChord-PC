@@ -393,8 +393,12 @@ export function openSoundCloudVerificationWindow(
   challengeUrl: string,
   parent?: BrowserWindow | null,
   onCookieUpdated?: () => void,
+  onResult?: (status: 'completed' | 'dismissed') => void,
 ): BrowserWindow | null {
-  if (!isAllowedChallengeUrl(challengeUrl)) return null;
+  if (!isAllowedChallengeUrl(challengeUrl)) {
+    onResult?.('dismissed');
+    return null;
+  }
   if (verificationWin && !verificationWin.isDestroyed()) {
     verificationWin.show();
     verificationWin.focus();
@@ -403,6 +407,13 @@ export function openSoundCloudVerificationWindow(
 
   let initialDatadome: string | null = null;
   let initialDatadomeReady = false;
+  let completed = false;
+  let resultReported = false;
+  const reportResult = (status: 'completed' | 'dismissed') => {
+    if (resultReported) return;
+    resultReported = true;
+    onResult?.(status);
+  };
   void session.defaultSession.cookies
     .get({ url: 'https://soundcloud.com/', name: 'datadome' })
     .then(([c]) => {
@@ -433,6 +444,7 @@ export function openSoundCloudVerificationWindow(
   const finishAndReturn = () => {
     if (closing) return;
     closing = true;
+    completed = true;
     void session.defaultSession.cookies.flushStore().catch(() => undefined);
     onCookieUpdated?.();
     closeTimer = setTimeout(() => {
@@ -442,6 +454,7 @@ export function openSoundCloudVerificationWindow(
         parent.show();
         parent.focus();
       }
+      reportResult('completed');
     }, 350);
   };
 
@@ -461,6 +474,7 @@ export function openSoundCloudVerificationWindow(
     if (removed || cookie.name !== 'datadome' || !/(^|\.)soundcloud\.com$/i.test(cookie.domain ?? '')) return;
     if (!initialDatadomeReady || !cookie.value?.trim() || cookie.value === initialDatadome) return;
     initialDatadome = cookie.value;
+    completed = true;
     void session.defaultSession.cookies.flushStore().catch(() => undefined);
     onCookieUpdated?.();
   };
@@ -473,6 +487,7 @@ export function openSoundCloudVerificationWindow(
     }
     session.defaultSession.cookies?.removeListener?.('changed', onCookieChanged);
     if (verificationWin === win) verificationWin = null;
+    reportResult(completed ? 'completed' : 'dismissed');
   });
 
   const injectIfReady = () => {

@@ -1,6 +1,8 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import type { DetectedExtension, SoundCloudAuthState } from '@bitchord/shared/bridge';
+import { resetSoundCloudAccountCaches } from '@/data/soundcloud/api';
+import { handleSoundCloudVerificationEvent } from '@/data/soundcloud/verification';
 import { queryClient } from '@/lib/queryClient';
 import { extensionQueryKey, useExtension } from './useExtension';
 
@@ -21,13 +23,17 @@ function detected(): DetectedExtension | null {
 export const soundCloudSupported = (extension: DetectedExtension | null = detected()) =>
   !!extension?.info.capabilities.includes('soundcloud');
 
-function adopt(state: SoundCloudAuthState): void {
+export function adoptSoundCloudAuthState(state: SoundCloudAuthState): void {
   const before = queryClient.getQueryData<SoundCloudAuthState>(soundCloudAuthQueryKey);
   queryClient.setQueryData(soundCloudAuthQueryKey, state);
-  if (before && (before.signedIn !== state.signedIn || before.user?.id !== state.user?.id)) {
-    void queryClient.resetQueries({ queryKey: ['soundcloud', 'library'] });
+  const changed =
+    before !== undefined && (before.signedIn !== state.signedIn || before.user?.id !== state.user?.id);
+  if (changed) {
+    resetSoundCloudAccountCaches(state.signedIn);
   }
 }
+
+const adopt = adoptSoundCloudAuthState;
 
 async function readAuth(refresh: boolean): Promise<SoundCloudAuthState> {
   const extension = detected();
@@ -64,6 +70,7 @@ export function useSoundCloudAuth(): SoundCloudAuthStatus {
     if (!present || !enabled) return;
     return present.bridge.subscribe((event) => {
       if (event.event === 'soundcloud.authState') adopt(event.data);
+      else if (event.event === 'soundcloud.verification') handleSoundCloudVerificationEvent(event.data);
     });
   }, [present, enabled]);
 

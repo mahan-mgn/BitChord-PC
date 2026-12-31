@@ -362,11 +362,17 @@ export interface AddonAuthState {
   problem: string | null;
 }
 
+export type SoundCloudVerificationEvent = {
+  status: 'required' | 'completed' | 'dismissed';
+  message?: string | null;
+};
+
 /** Pushed by the extension over the event channel (`Bridge.subscribe`). */
 export type BridgeEvent =
   | { event: 'yt.authState'; data: YtAuthState }
   | { event: 'spotify.authState'; data: SpotifyAuthState }
   | { event: 'soundcloud.authState'; data: SoundCloudAuthState }
+  | { event: 'soundcloud.verification'; data: SoundCloudVerificationEvent }
   | { event: 'discord.state'; data: DiscordState };
 
 /** A signed-in request is the same exchange with `auth` set; the extension adds the session. */
@@ -553,6 +559,7 @@ export type BridgeErrorCode =
   | 'network'
   | 'unauthenticated' // a signed-in call while not signed in (or disconnected)
   | 'permission' // a lyric host the user hasn't granted yet
+  | 'challenge' // SoundCloud DataDome verification required before retrying
   | 'internal';
 
 export interface BridgeError {

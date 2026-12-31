@@ -92,10 +92,10 @@ export default function SoundCloudPage() {
         <LoadError error={topCharts.error} onRetry={() => void topCharts.refetch()} />
       ) : chartTracks.length > 0 && (
         <TrackShelf
-          title="Top 50 · All Music"
+          title="Top Charts · All Music"
           to="/soundcloud/genre/chart_top_all"
           tracks={chartTracks}
-          source={{ title: 'Top 50 · All Music', type: 'playlist', id: 'sc:genre:chart_top_all' }}
+          source={{ title: 'Top Charts · All Music', type: 'playlist', id: 'sc:genre:chart_top_all' }}
         />
       )}
       {selections.isError && !selections.data ? (

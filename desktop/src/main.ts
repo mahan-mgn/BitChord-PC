@@ -251,7 +251,14 @@ const dispatch = createDispatcher({
   capabilities: CAPABILITIES,
   broadcast,
   onSoundCloudChallenge(challengeUrl) {
-    openSoundCloudVerificationWindow(challengeUrl, mainWindow, () => resetSoundCloudBridge());
+    openSoundCloudVerificationWindow(
+      challengeUrl,
+      mainWindow,
+      () => resetSoundCloudBridge(),
+      (status) => {
+        broadcast({ event: 'soundcloud.verification', data: { status } });
+      },
+    );
   },
 });
 

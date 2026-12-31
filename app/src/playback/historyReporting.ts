@@ -158,7 +158,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let session: Session | null = null;
 let opening: string | null = null;
-let scSession: { videoId: string; recorded: boolean } | null = null;
+let scSession: { videoId: string; recorded: boolean; pendingFlush?: boolean } | null = null;
 let scTimer: ReturnType<typeof setTimeout> | null = null;
 let scRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -192,12 +192,20 @@ function closeSoundCloud(): void {
 async function flushSoundCloudPlay(videoId: string): Promise<void> {
   if (scSession?.videoId !== videoId || scSession.recorded) return;
   const state = usePlayer.getState();
-  if (state.nowPlaying?.videoId !== videoId || state.status !== 'playing') return;
+  if (state.nowPlaying?.videoId !== videoId) return;
+  // If playback is temporarily buffering when the 1s timer fires, keep the session
+  // unrecorded so `sample()` flushes it as soon as `status === 'playing'` resumes.
+  if (state.status === 'buffering') {
+    scSession.pendingFlush = true;
+    return;
+  }
+  if (state.status !== 'playing') return;
   if (getAudio()?.ended || isRestoredPlayback() || !useHistorySettings.getState().share) return;
   const trackId = soundCloudTrackIdOf(videoId);
   if (!trackId) return;
 
   scSession.recorded = true;
+  scSession.pendingFlush = false;
   const scAuth = queryClient.getQueryData<SoundCloudAuthState>(soundCloudAuthQueryKey);
   const scUserId = scAuth?.signedIn ? scAuth.user?.id : null;
   if (scUserId && state.nowPlaying) {
@@ -223,7 +231,18 @@ async function flushSoundCloudPlay(videoId: string): Promise<void> {
     if (scSession?.videoId !== videoId) return;
     try {
       const res = await recordSoundCloudPlay(trackId, contextUrn);
-      if (!res.ok || scSession?.videoId !== videoId) return;
+      if (scSession?.videoId !== videoId) return;
+      if (!res.ok) {
+        const msg = 'SoundCloud declined to record this play (ok: false)';
+        trackLog.w(`history: SoundCloud play ${trackId} ${msg} (attempt ${attempt}/${OPEN_ATTEMPTS})`);
+        if (scUserId) useSoundCloudLocalHistory.getState().markPending(scUserId, trackId, msg, contextUrn);
+        if (attempt < OPEN_ATTEMPTS) {
+          await sleep(OPEN_RETRY_MS);
+          continue;
+        }
+        return;
+      }
+      if (scUserId) useSoundCloudLocalHistory.getState().markSynced(scUserId, trackId);
       trackLog.i(`history: SoundCloud play registered for ${trackId}`);
       if (scRefreshTimer !== null) clearTimeout(scRefreshTimer);
       scRefreshTimer = setTimeout(() => {
@@ -232,10 +251,45 @@ async function flushSoundCloudPlay(videoId: string): Promise<void> {
       }, 1_500);
       return;
     } catch (error) {
-      trackLog.w(`history: SoundCloud play ${trackId} failed (attempt ${attempt}/${OPEN_ATTEMPTS}): ${String(error)}`);
-      if (attempt < OPEN_ATTEMPTS) await sleep(OPEN_RETRY_MS);
+      const reason = error instanceof Error ? error.message : String(error);
+      const outcomeUnknown = /outcome is unknown|timed?\s*out/i.test(reason);
+      trackLog.w(`history: SoundCloud play ${trackId} failed (attempt ${attempt}/${OPEN_ATTEMPTS}): ${reason}`);
+      if (scUserId) useSoundCloudLocalHistory.getState().markPending(scUserId, trackId, reason, contextUrn);
+      if (outcomeUnknown || attempt >= OPEN_ATTEMPTS) return;
+      await sleep(OPEN_RETRY_MS);
     }
   }
+}
+
+/** Manually retries any SoundCloud plays that returned `ok: false` or failed to sync. */
+export async function retryPendingSoundCloudPlays(userId: string): Promise<{ synced: number; failed: number }> {
+  const entries = Object.values(useSoundCloudLocalHistory.getState().pendingByUser[userId] ?? {});
+  let synced = 0;
+  let failed = 0;
+  for (const entry of entries) {
+    try {
+      const res = await recordSoundCloudPlay(entry.trackId, entry.contextUrn);
+      if (res.ok) {
+        useSoundCloudLocalHistory.getState().markSynced(userId, entry.trackId);
+        synced++;
+      } else {
+        useSoundCloudLocalHistory.getState().markPending(userId, entry.trackId, 'SoundCloud declined to record this play (ok: false)', entry.contextUrn);
+        failed++;
+      }
+    } catch (error) {
+      useSoundCloudLocalHistory.getState().markPending(
+        userId,
+        entry.trackId,
+        error instanceof Error ? error.message : String(error),
+        entry.contextUrn,
+      );
+      failed++;
+    }
+  }
+  if (synced > 0) {
+    void queryClient.invalidateQueries({ queryKey: ['soundcloud', 'library', 'history'] });
+  }
+  return { synced, failed };
 }
 
 async function open(videoId: string): Promise<void> {
@@ -312,11 +366,16 @@ function sample(): void {
   if (status !== 'playing') return;
 
   if (isSoundCloudKey(videoId)) {
-    if (scSession?.videoId === videoId) return;
+    if (scSession?.videoId === videoId) {
+      if (scSession.pendingFlush && !scSession.recorded && !scTimer) {
+        void flushSoundCloudPlay(videoId);
+      }
+      return;
+    }
     const currentAudio = getAudio();
     if (currentAudio?.ended || isRestoredPlayback()) return;
     if (!useHistorySettings.getState().share || !soundCloudSupported()) return;
-    scSession = { videoId, recorded: false };
+    scSession = { videoId, recorded: false, pendingFlush: false };
     const elapsedMs = Math.max(0, (readSec() ?? 0) * 1_000);
     const waitMs = Math.max(0, SC_MIN_PLAY_MS - elapsedMs);
     if (waitMs === 0) {

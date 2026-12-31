@@ -481,6 +481,17 @@ export default function SoundCloudPlaylistPage() {
   const [reordering, setReordering] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  // Reset all entity-scoped UI/dialog state when navigating between playlists.
+  useEffect(() => {
+    setSort('default');
+    setSearchOpen(false);
+    setSearchQuery('');
+    setRenameOpen(false);
+    setAddTracksOpen(false);
+    setReordering(false);
+    setConfirmDelete(false);
+  }, [id]);
+
   const firstLikesPage = likesQuery.data?.pages[0];
   const rawData = isLikes ? firstLikesPage : playlist.data;
   const myAvatarUrl = auth.state === 'ready' ? auth.auth.user?.avatarUrl ?? null : null;
@@ -589,6 +600,7 @@ export default function SoundCloudPlaylistPage() {
         : data.isAlbum
           ? 'SoundCloud Album'
           : 'SoundCloud Playlist';
+  const libraryKnown = Boolean(libraryState.data) && !libraryState.isError;
   const saved = (libraryState.data?.likedPlaylistIds ?? []).includes(data.id);
   const reposted = (libraryState.data?.repostedPlaylistIds ?? []).includes(data.id);
 
@@ -618,7 +630,7 @@ export default function SoundCloudPlaylistPage() {
           aria-label={reposted ? 'Unrepost' : 'Repost'}
           aria-pressed={reposted}
           title={reposted ? 'Reposted' : 'Repost'}
-          disabled={setRepost.isPending}
+          disabled={!libraryKnown || setRepost.isPending}
           onClick={() =>
             setRepost.mutate(
               { playlistId: data.id, reposted: !reposted },
@@ -688,9 +700,9 @@ export default function SoundCloudPlaylistPage() {
       <DetailHeader
         info={headerInfo}
         source={context.source}
-        canPlay={tracks.length > 0}
-        onPlay={() => playList(visibleTracks.length ? visibleTracks : tracks, 0, context)}
-        onShuffle={() => shuffleList(visibleTracks.length ? visibleTracks : tracks, context)}
+        canPlay={visibleTracks.length > 0}
+        onPlay={() => playList(visibleTracks, 0, context)}
+        onShuffle={() => shuffleList(visibleTracks, context)}
         extra={extra}
         rightActions={
           <AlbumActions
@@ -756,6 +768,7 @@ export default function SoundCloudPlaylistPage() {
       </footer>
       {renameOpen && (
         <RenamePlaylistDialog
+          key={data.id}
           playlistId={data.id}
           initialTitle={data.title}
           initialDescription={data.description ?? ''}
@@ -765,6 +778,7 @@ export default function SoundCloudPlaylistPage() {
       )}
       {addTracksOpen && (
         <AddSoundCloudTracksDialog
+          key={data.id}
           playlistId={data.id}
           playlistTitle={data.title}
           existingTrackIds={existingTrackIdSet}
@@ -773,6 +787,7 @@ export default function SoundCloudPlaylistPage() {
       )}
       {confirmDelete && (
         <ConfirmDialog
+          key={data.id}
           title={`Delete “${data.title}”?`}
           confirmLabel="Delete"
           onConfirm={() => {
@@ -785,7 +800,11 @@ export default function SoundCloudPlaylistPage() {
                   navigate('/library/playlists', { replace: true });
                 },
                 onError: (err) =>
-                  toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t delete playlist'),
+                  toast(
+                    err instanceof Error && err.message.trim() ? err.message : 'Couldn’t delete playlist',
+                    undefined,
+                    6000,
+                  ),
               },
             );
           }}

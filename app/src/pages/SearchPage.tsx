@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import type { SoundCloudPlaylist, SoundCloudSearchKind, SoundCloudTrack, SoundCloudUser } from '@bitchord/shared/bridge';
 import { searchAddons } from '@/addons/resolve';
@@ -261,7 +261,19 @@ function dedupeById<T extends { id: string }>(items: T[]): T[] {
 
 function SoundCloudResults({ query }: { query: string }) {
   const hidePreviews = useAddons((s) => s.hideSoundCloudPreviews);
-  const [filter, setFilter] = useState<SoundCloudSearchKind>('all');
+  const requestGenRef = useRef(0);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawKind = searchParams.get('kind');
+  const filter: SoundCloudSearchKind =
+    rawKind === 'tracks' || rawKind === 'albums' || rawKind === 'playlists' || rawKind === 'users'
+      ? rawKind
+      : 'all';
+  const setFilter = (next: SoundCloudSearchKind) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === 'all') params.delete('kind');
+    else params.set('kind', next);
+    setSearchParams(params, { replace: true });
+  };
   const [extraTracks, setExtraTracks] = useState<SoundCloudTrack[]>([]);
   const [extraAlbums, setExtraAlbums] = useState<SoundCloudPlaylist[]>([]);
   const [extraPlaylists, setExtraPlaylists] = useState<SoundCloudPlaylist[]>([]);
@@ -271,11 +283,13 @@ function SoundCloudResults({ query }: { query: string }) {
   const [exhausted, setExhausted] = useState(false);
 
   useEffect(() => {
+    requestGenRef.current += 1;
     setExtraTracks([]);
     setExtraAlbums([]);
     setExtraPlaylists([]);
     setExtraUsers([]);
     setRawOffset(0);
+    setLoadingMore(false);
     setExhausted(false);
   }, [query, filter]);
 
@@ -373,28 +387,32 @@ function SoundCloudResults({ query }: { query: string }) {
 
   const loadMore = async () => {
     if (loadingMore || !hasMore || isUrl) return;
+    const gen = requestGenRef.current;
+    const reqQuery = query;
+    const reqFilter = filter;
     setLoadingMore(true);
     try {
-      const next = await searchSoundCloud(query, filter, SC_SEARCH_PAGE_SIZE, currentOffset);
-      if (filter === 'tracks') {
+      const next = await searchSoundCloud(reqQuery, reqFilter, SC_SEARCH_PAGE_SIZE, currentOffset);
+      if (requestGenRef.current !== gen) return;
+      if (reqFilter === 'tracks') {
         const received = next.tracks;
         const merged = dedupeById([...tracks, ...received]);
         setExtraTracks((prev) => dedupeById([...prev, ...received]));
         setRawOffset(currentOffset + received.length);
         if (received.length < pageSize || merged.length === tracks.length) setExhausted(true);
-      } else if (filter === 'albums') {
+      } else if (reqFilter === 'albums') {
         const received = next.albums ?? [];
         const merged = dedupeById([...albums, ...received]);
         setExtraAlbums((prev) => dedupeById([...prev, ...received]));
         setRawOffset(currentOffset + received.length);
         if (received.length < pageSize || merged.length === albums.length) setExhausted(true);
-      } else if (filter === 'playlists') {
+      } else if (reqFilter === 'playlists') {
         const received = next.playlists;
         const merged = dedupeById([...playlists, ...received]);
         setExtraPlaylists((prev) => dedupeById([...prev, ...received]));
         setRawOffset(currentOffset + received.length);
         if (received.length < pageSize || merged.length === playlists.length) setExhausted(true);
-      } else if (filter === 'users') {
+      } else if (reqFilter === 'users') {
         const received = next.users;
         const merged = dedupeById([...users, ...received]);
         setExtraUsers((prev) => dedupeById([...prev, ...received]));
@@ -402,9 +420,10 @@ function SoundCloudResults({ query }: { query: string }) {
         if (received.length < pageSize || merged.length === users.length) setExhausted(true);
       }
     } catch (err) {
+      if (requestGenRef.current !== gen) return;
       toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t load more results');
     } finally {
-      setLoadingMore(false);
+      if (requestGenRef.current === gen) setLoadingMore(false);
     }
   };
 

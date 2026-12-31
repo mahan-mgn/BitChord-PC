@@ -220,7 +220,7 @@ export class YouTubeEngine {
   /** An addon stream is loaded: Shaka's requests go through bitchord-media:// (addons/media.ts). */
   private proxyMedia = false;
   /** The addon stream playing, for recovering from its failure. */
-  private addonPlaying: { key: string; meta: TrackMeta | null; retried: boolean } | null = null;
+  private addonPlaying: { key: string; meta: TrackMeta | null; retries: number; lastRecoveryAt: number } | null = null;
   /** A YouTube Music track playing YouTube's own copy: what a second look searches with, and the bitrate it has to beat. */
   private onYouTube: { videoId: string; meta: TrackMeta; kbps: number | null } | null = null;
   /** A local downloaded audio file is attached directly to this.audio (Shaka detached). */
@@ -976,7 +976,7 @@ export class YouTubeEngine {
       this.current = null;
       this.direct = null;
       this.onYouTube = null;
-      this.addonPlaying = { key, meta, retried: false };
+      this.addonPlaying = { key, meta, retries: 0, lastRecoveryAt: 0 };
 
       const nativeState = exclusive.state;
       const durationSec = meta?.durationSec ?? stream.durationSec ?? Math.round(nativeState.durationSec || 0);
@@ -1189,7 +1189,12 @@ export class YouTubeEngine {
     }
     this.proxyMedia = true;
     this.onYouTube = null;
-    this.addonPlaying = { key, meta, retried: this.addonPlaying?.key === key ? this.addonPlaying.retried : false };
+    this.addonPlaying = {
+      key,
+      meta,
+      retries: this.addonPlaying?.key === key ? this.addonPlaying.retries : 0,
+      lastRecoveryAt: this.addonPlaying?.key === key ? this.addonPlaying.lastRecoveryAt : 0,
+    };
     // Keep preloaded/paused decks muted during MSE/Shaka attach & seek so buffer init cannot click on startup.
     this.audio.muted = !autoplay;
 
@@ -1355,7 +1360,13 @@ export class YouTubeEngine {
         });
     };
 
-    if (playing.retried) {
+    const MAX_ADDON_RECOVERIES = 3;
+    const RECOVERY_RESET_MS = 15_000;
+    const now = Date.now();
+    const effectiveRetries =
+      playing.lastRecoveryAt > 0 && now - playing.lastRecoveryAt > RECOVERY_RESET_MS ? 0 : playing.retries;
+
+    if (effectiveRetries >= MAX_ADDON_RECOVERIES) {
       this.addonPlaying = null;
       if (picked) {
         void this.stop();
@@ -1372,13 +1383,31 @@ export class YouTubeEngine {
       return;
     }
 
-    this.addonPlaying = { ...playing, retried: true };
+    this.addonPlaying = { ...playing, retries: effectiveRetries + 1, lastRecoveryAt: now };
     const generation = ++this.generation;
     this.loading = true;
     const retry = async (): Promise<LoadedTrack | null> => {
+      const player = await this.ensurePlayer();
       let resolved: ResolvedAddonStream | null;
       if (picked) {
         resolved = await streamForKey(playing.key, { fresh: true });
+        this.checkCurrent(generation);
+        const scPreview =
+          isSoundCloudKey(playing.key) &&
+          useAddons.getState().soundCloudAutoMatchPreviews &&
+          Boolean(playing.meta?.title) &&
+          (!resolved || Boolean(resolved.snipped) || Boolean(getSoundCloudTrackMeta(playing.key)?.snipped));
+        if (scPreview && playing.meta) {
+          const fallback = await this.resolveSoundCloudPreviewFallback(
+            player,
+            playing.key,
+            playing.meta,
+            resumeAt,
+            wasPlaying,
+            generation,
+          );
+          if (fallback) return fallback;
+        }
       } else {
         clearAddonLookups();
         resolved = await addonStreamFor(targetOf(playing.meta!));
@@ -1386,7 +1415,7 @@ export class YouTubeEngine {
       this.checkCurrent(generation);
       if (!resolved) return null;
       return await this.startAddonStream(
-        await this.ensurePlayer(),
+        player,
         playing.key,
         resolved,
         playing.meta,

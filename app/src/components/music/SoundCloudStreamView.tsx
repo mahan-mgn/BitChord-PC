@@ -320,7 +320,17 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
                 }
               >
                 <span>{item.label}</span>
-                <span className={active ? 'opacity-80' : 'text-tertiary'}>{item.count}</span>
+                <span
+                  className={active ? 'opacity-80' : 'text-tertiary'}
+                  title={
+                    stream.hasNextPage
+                      ? 'Count of items loaded so far (items uploaded by a followed artist and reposted appear in both Uploads and Reposts)'
+                      : 'Items uploaded by a followed artist and reposted appear in both Uploads and Reposts'
+                  }
+                >
+                  {item.count}
+                  {stream.hasNextPage ? '+' : ''}
+                </span>
               </button>
             );
           })}

@@ -20,6 +20,8 @@ import {
   soundCloudTrackToTrack,
   soundCloudUserToMusicItem,
 } from '@/data/soundcloud/api';
+import { useSoundCloudLocalHistory } from '@/data/soundcloud/localHistory';
+import { retryPendingSoundCloudPlays } from '@/playback/historyReporting';
 import {
   useCreateSoundCloudPlaylist,
   useInfiniteSoundCloudLikedTracks,
@@ -47,7 +49,7 @@ const SC_SECTION_TITLES: Record<LibrarySection, string> = {
 
 function CreateSoundCloudPlaylistDialog({ onClose }: { onClose: () => void }) {
   const [title, setTitle] = useState('');
-  const [sharing, setSharing] = useState<'public' | 'private'>('public');
+  const [sharing, setSharing] = useState<'public' | 'private'>('private');
   const create = useCreateSoundCloudPlaylist();
   const navigate = useNavigate();
 
@@ -90,6 +92,11 @@ function CreateSoundCloudPlaylistDialog({ onClose }: { onClose: () => void }) {
       }
     >
       <div className="flex flex-col gap-3">
+        {create.isPending && (
+          <p className="type-caption-1 text-secondary" role="status">
+            Creating playlist on SoundCloud — this can take a few seconds…
+          </p>
+        )}
         <input
           className={`${dialogField} focus-visible:ring-[#ff5500]/60`}
           type="text"
@@ -137,6 +144,10 @@ function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
   const [createOpen, setCreateOpen] = useState(false);
 
   const history = useSoundCloudHistory(scSignedIn && section === 'recent');
+  const pendingHistoryCount = useSoundCloudLocalHistory((s) =>
+    scUserId ? Object.keys(s.pendingByUser[scUserId] ?? {}).length : 0,
+  );
+  const [retryingHistory, setRetryingHistory] = useState(false);
   const following = useInfiniteSoundCloudUserFollowings(scUserId, 30, scSignedIn && section === 'artists');
   const reposts = useInfiniteSoundCloudReposts(35, scSignedIn && section === 'albums');
   const liked = useInfiniteSoundCloudLikedTracks(50, scSignedIn && section === 'songs');
@@ -221,6 +232,30 @@ function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
             </div>
           }
         />
+        {pendingHistoryCount > 0 && scUserId && (
+          <div className="mx-(--body-gutter) mt-3 mb-2 flex items-center justify-between gap-3 rounded-[12px] border border-divider bg-quinary px-3.5 py-2 type-callout text-secondary" role="status">
+            <span>
+              {pendingHistoryCount} {pendingHistoryCount === 1 ? 'play' : 'plays'} didn’t sync to SoundCloud history.
+            </span>
+            <button
+              type="button"
+              disabled={retryingHistory}
+              onClick={async () => {
+                setRetryingHistory(true);
+                try {
+                  const res = await retryPendingSoundCloudPlays(scUserId);
+                  if (res.failed === 0) toast(`Synced ${res.synced} ${res.synced === 1 ? 'play' : 'plays'}`);
+                  else toast(`Synced ${res.synced}; ${res.failed} still pending`);
+                } finally {
+                  setRetryingHistory(false);
+                }
+              }}
+              className="shrink-0 rounded-pill bg-quaternary px-3 py-1 type-caption-1 font-semibold text-primary hover:bg-tertiary/35 disabled:opacity-50"
+            >
+              {retryingHistory ? 'Retrying…' : 'Retry'}
+            </button>
+          </div>
+        )}
         {tracks.length > 0 ? (
           <div className={seeAllTracks}>
             <TrackList tracks={tracks} variant="playlist" source={source} />
@@ -233,6 +268,14 @@ function SoundCloudLibraryPage({ section }: { section: LibrarySection }) {
   }
 
   if (section === 'artists') {
+    if (!scUserId) {
+      return (
+        <>
+          <PageHeader title={title} right={<CatalogSwitcher className="sm:hidden" />} />
+          <EmptyState title="Account unavailable" detail="Couldn’t determine your SoundCloud user ID. Refresh your account and try again." />
+        </>
+      );
+    }
     if (following.isError && !following.data) {
       return (
         <>

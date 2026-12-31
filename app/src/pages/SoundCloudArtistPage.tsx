@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useParams } from 'react-router';
 import { Check, ChevronRight, Loader2, Plus, Radio, Shuffle } from 'lucide-react';
 import type { SoundCloudPlaylist, SoundCloudUser } from '@bitchord/shared/bridge';
@@ -320,6 +320,7 @@ function SoundCloudTrackShelf({
 
 export default function SoundCloudArtistPage() {
   const id = decodeURIComponent(useParams().id ?? '');
+  const entityGenRef = useRef(0);
   const hidePreviews = useAddons((s) => s.hideSoundCloudPreviews);
   const [tab, setTab] = useState<ArtistTab>('all');
   const [extraFollowers, setExtraFollowers] = useState<SoundCloudUser[]>([]);
@@ -347,11 +348,14 @@ export default function SoundCloudArtistPage() {
   useArtistIconColor(heroColor?.accent ?? null);
 
   useEffect(() => {
+    entityGenRef.current += 1;
     setTab('all');
     setExtraFollowers([]);
     setFollowersCursor(null);
+    setLoadingMoreFollowers(false);
     setExtraFollowings([]);
     setFollowingsCursor(null);
+    setLoadingMoreFollowings(false);
   }, [id]);
 
   useEffect(() => {
@@ -471,11 +475,17 @@ export default function SoundCloudArtistPage() {
     .join(' · ');
 
   const tracksTabCount = trackRows.length;
+  const tracksTabLabel =
+    !isLoadingFullProfile && user.trackCount != null && tracksTabCount < user.trackCount
+      ? `${tracksTabCount.toLocaleString()} of ${user.trackCount.toLocaleString()}`
+      : isLoadingFullProfile
+        ? user.trackCount?.toLocaleString() ?? null
+        : tracksTabCount.toLocaleString();
 
-  const tabs: { id: ArtistTab; label: string; count?: number | null }[] = [
+  const tabs: { id: ArtistTab; label: string; count?: number | string | null }[] = [
     { id: 'all', label: 'All' },
     { id: 'popular', label: 'Popular tracks', count: popularTrackRows.length },
-    { id: 'tracks', label: 'Tracks', count: isLoadingFullProfile ? user.trackCount : tracksTabCount },
+    { id: 'tracks', label: 'Tracks', count: tracksTabLabel },
     { id: 'albums', label: 'Albums', count: isLoadingFullProfile ? null : albumItems.length },
     { id: 'playlists', label: 'Playlists', count: isLoadingFullProfile ? null : playlistItems.length },
     { id: 'reposts', label: 'Reposts', count: isLoadingFullProfile ? null : repostsTotal },
@@ -494,29 +504,37 @@ export default function SoundCloudArtistPage() {
 
   const loadMoreFollowers = async () => {
     if (!followersCursor || loadingMoreFollowers) return;
+    const gen = entityGenRef.current;
+    const targetId = id;
     setLoadingMoreFollowers(true);
     try {
-      const next = await fetchSoundCloudFollowers(id, 30, followersCursor);
+      const next = await fetchSoundCloudFollowers(targetId, 30, followersCursor);
+      if (entityGenRef.current !== gen) return;
       setExtraFollowers((prev) => [...prev, ...next.users]);
       setFollowersCursor(next.nextHref);
     } catch (err) {
+      if (entityGenRef.current !== gen) return;
       toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t load more followers');
     } finally {
-      setLoadingMoreFollowers(false);
+      if (entityGenRef.current === gen) setLoadingMoreFollowers(false);
     }
   };
 
   const loadMoreFollowings = async () => {
     if (!followingsCursor || loadingMoreFollowings) return;
+    const gen = entityGenRef.current;
+    const targetId = id;
     setLoadingMoreFollowings(true);
     try {
-      const next = await fetchSoundCloudUserFollowings(id, 30, followingsCursor);
+      const next = await fetchSoundCloudUserFollowings(targetId, 30, followingsCursor);
+      if (entityGenRef.current !== gen) return;
       setExtraFollowings((prev) => [...prev, ...next.users]);
       setFollowingsCursor(next.nextHref);
     } catch (err) {
+      if (entityGenRef.current !== gen) return;
       toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t load more following');
     } finally {
-      setLoadingMoreFollowings(false);
+      if (entityGenRef.current === gen) setLoadingMoreFollowings(false);
     }
   };
 
@@ -528,6 +546,7 @@ export default function SoundCloudArtistPage() {
 
   const hasWindowControls = Boolean(desktop?.windowControls && desktop.platform !== 'darwin');
   const shareUrl = user.permalinkUrl || `https://soundcloud.com/${user.handle}`;
+  const libraryKnown = Boolean(libraryState.data) && !libraryState.isError;
   const isFollowing = (libraryState.data?.followingIds ?? []).includes(user.id);
   const hasAnyContent =
     trackRows.length > 0 ||
@@ -634,7 +653,7 @@ export default function SoundCloudArtistPage() {
               <button
                 type="button"
                 aria-pressed={isFollowing}
-                disabled={setFollow.isPending}
+                disabled={!libraryKnown || setFollow.isPending}
                 className={
                   isFollowing
                     ? 'inline-flex h-10 items-center gap-1.5 rounded-pill bg-white px-4 type-callout-emphasized text-black hover:opacity-90 disabled:opacity-50'
@@ -651,7 +670,7 @@ export default function SoundCloudArtistPage() {
                 }
               >
                 {isFollowing ? <Check size={15} strokeWidth={2.4} /> : <Plus size={15} strokeWidth={2.4} />}
-                <span>{isFollowing ? 'Following' : 'Follow'}</span>
+                <span>{libraryKnown ? (isFollowing ? 'Following' : 'Follow') : 'Follow…'}</span>
               </button>
             )}
           </div>
@@ -683,10 +702,23 @@ export default function SoundCloudArtistPage() {
       </nav>
 
       {isLoadingFullProfile && (
-        <div className="mx-(--body-gutter) mt-3 inline-flex items-center gap-2 type-callout text-secondary" role="status">
-          <Loader2 size={14} className="animate-spin" />
-          <span>Loading full discography…</span>
-        </div>
+        profile.isError ? (
+          <div className="mx-(--body-gutter) mt-3 inline-flex items-center gap-3 type-callout text-secondary" role="alert">
+            <span>Couldn’t load full discography.</span>
+            <button
+              type="button"
+              onClick={() => void profile.refetch()}
+              className="rounded-pill bg-quinary px-3 py-1 type-caption-1 font-semibold text-primary hover:bg-quaternary"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <div className="mx-(--body-gutter) mt-3 inline-flex items-center gap-2 type-callout text-secondary" role="status">
+            <Loader2 size={14} className="animate-spin" />
+            <span>Loading full discography…</span>
+          </div>
+        )
       )}
 
       {tab === 'all' && (

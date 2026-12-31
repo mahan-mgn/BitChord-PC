@@ -78,10 +78,10 @@ function SoundCloudExploreFeed() {
       <PageHeader title="New" right={<CatalogSwitcher className="sm:hidden" />} />
       {topTracks.length > 0 && (
         <TrackShelf
-          title="Top 50 · All Music"
+          title="Top Charts · All Music"
           to="/soundcloud/genre/chart_top_all"
           tracks={topTracks}
-          source={{ title: 'Top 50 · All Music', type: 'playlist', id: 'sc:genre:chart_top_all' }}
+          source={{ title: 'Top Charts · All Music', type: 'playlist', id: 'sc:genre:chart_top_all' }}
         />
       )}
       {trendingTracks.length > 0 && (
@@ -94,18 +94,18 @@ function SoundCloudExploreFeed() {
       )}
       {electronicTracks.length > 0 && (
         <TrackShelf
-          title="Top 50 · Electronic"
+          title="Top Charts · Electronic"
           to="/soundcloud/genre/chart_top_electronic"
           tracks={electronicTracks}
-          source={{ title: 'Top 50 · Electronic', type: 'playlist', id: 'sc:genre:chart_top_electronic' }}
+          source={{ title: 'Top Charts · Electronic', type: 'playlist', id: 'sc:genre:chart_top_electronic' }}
         />
       )}
       {hiphopTracks.length > 0 && (
         <TrackShelf
-          title="Top 50 · Hip-Hop & Rap"
+          title="Top Charts · Hip-Hop & Rap"
           to="/soundcloud/genre/chart_top_hiphop"
           tracks={hiphopTracks}
-          source={{ title: 'Top 50 · Hip-Hop & Rap', type: 'playlist', id: 'sc:genre:chart_top_hiphop' }}
+          source={{ title: 'Top Charts · Hip-Hop & Rap', type: 'playlist', id: 'sc:genre:chart_top_hiphop' }}
         />
       )}
       {selectionShelves.length > 0 && <Shelves shelves={selectionShelves} />}

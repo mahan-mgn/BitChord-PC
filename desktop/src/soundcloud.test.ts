@@ -926,26 +926,19 @@ describe('extension/lib/soundcloud', () => {
     });
     expect(remove).not.toHaveBeenCalled();
 
-    // Even if the browser drops a session cookie later, the persisted token keeps the user signed in.
+    // When the browser oauth_token cookie disappears (sign-out), clear the stored session
+    // instead of continuing to act as the previous account.
     invalidateSession();
     b.cookies.get = vi.fn(async () => null);
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const u = new URL(String(input));
-      if (u.pathname === '/me') {
-        expect((init?.headers as Record<string, string>)?.Authorization).toBe('OAuth test-oauth-token');
-        return new Response(JSON.stringify({ id: 55, username: 'Mahan', permalink: 'mahan' }), { status: 200 });
-      }
-      return new Response(JSON.stringify({}), { status: 200 });
-    });
-    const restoredState = await authState();
-    expect(restoredState).toMatchObject({
-      browserSignedIn: true,
-      connected: true,
-      signedIn: true,
-      user: { id: '55', name: 'Mahan' },
+    const signedOutOnCookieLoss = await authState();
+    expect(signedOutOnCookieLoss).toMatchObject({
+      browserSignedIn: false,
+      connected: false,
+      signedIn: false,
+      user: null,
     });
 
-    // Only explicit sign-out clears the saved session and cookie.
+    // Re-run explicit sign-out cleanup as well.
     await clearStaleSessionCookie();
     expect(remove).toHaveBeenCalled();
     const signedOutState = await authState();

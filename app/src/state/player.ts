@@ -1127,7 +1127,8 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     set((s) => ({ nextPulse: s.nextPulse + 1 }));
     const r = remote();
     if (r) return r.next();
-    void advance(false).then(intent);
+    const shouldPlay = get().status === 'playing' || get().status === 'buffering';
+    void advance(false, shouldPlay).then(intent);
   },
 
   previous() {
@@ -1137,8 +1138,9 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     const { index, queue, repeat } = get();
     const sec = getPlayhead()?.sec ?? getAudio()?.currentTime ?? 0;
     if (sec > BACK_RESTARTS_AFTER_SEC) return get().seek(0);
-    if (index > 0) void startAt(index - 1);
-    else if (repeat === 'all' && queue.length > 1) void startAt(queue.length - 1);
+    const shouldPlay = get().status === 'playing' || get().status === 'buffering';
+    if (index > 0) void startAt(index - 1, { autoplay: shouldPlay });
+    else if (repeat === 'all' && queue.length > 1) void startAt(queue.length - 1, { autoplay: shouldPlay });
     else return get().seek(0);
     intent();
   },

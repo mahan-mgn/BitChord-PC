@@ -1,9 +1,10 @@
-import type { SoundCloudComment } from '@bitchord/shared/bridge';
+import type { SoundCloudCommentsResult } from '@bitchord/shared/bridge';
 import { Loader2, MessageSquare, Send } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchSoundCloudComments } from '@/data/soundcloud/api';
-import { usePostSoundCloudComment, useSoundCloudComments } from '@/data/soundcloud/queries';
+import { soundCloudKeys, usePostSoundCloudComment, useSoundCloudComments } from '@/data/soundcloud/queries';
 import { useSoundCloudAuth } from '@/extension/useSoundCloudAuth';
+import { queryClient } from '@/lib/queryClient';
 import { getPlayhead, usePlayer } from '@/state/player';
 import { toast } from '@/state/toast';
 import { clock } from './useScrubber';
@@ -72,9 +73,8 @@ export function SoundCloudCommentsPanel({
       ? 'border-divider bg-quinary text-primary placeholder:text-tertiary focus:border-[#ff5500]/60'
       : 'border-white/12 bg-white/[0.08] text-white placeholder:text-white/45 focus:border-[#ff5500]/60',
   };
+  const trackGenRef = useRef(0);
   const { data, isPending, isError, refetch } = useSoundCloudComments(trackId, 60, Boolean(trackId));
-  const [extraComments, setExtraComments] = useState<SoundCloudComment[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [sortMode, setSortMode] = useState<'timed' | 'recent'>('timed');
   const [playheadSec, setPlayheadSec] = useState<number>(() => getPlayhead()?.sec ?? 0);
@@ -85,11 +85,13 @@ export function SoundCloudCommentsPanel({
   const scSignedIn = scAuth.state === 'ready' && scAuth.auth.signedIn && !scSessionExpired;
   const postComment = usePostSoundCloudComment();
   const seek = usePlayer((s) => s.seek);
+  const nextCursor = data?.nextHref ?? null;
 
   useEffect(() => {
-    setExtraComments([]);
-    setNextCursor(data?.nextHref ?? null);
-  }, [trackId, data?.nextHref]);
+    trackGenRef.current += 1;
+    setDraft('');
+    setLoadingMore(false);
+  }, [trackId]);
 
   useEffect(() => {
     if (!canSeek || (compact && !showComposer)) return;
@@ -99,12 +101,7 @@ export function SoundCloudCommentsPanel({
     return () => clearInterval(id);
   }, [canSeek, compact, showComposer]);
 
-  const allComments = useMemo(() => {
-    const base = data?.comments ?? [];
-    if (extraComments.length === 0) return base;
-    const seen = new Set(base.map((c) => c.id));
-    return [...base, ...extraComments.filter((c) => !seen.has(c.id))];
-  }, [data?.comments, extraComments]);
+  const allComments = data?.comments ?? [];
 
   const sortedComments = useMemo(() => {
     if (sortMode === 'recent') return allComments;
@@ -118,15 +115,28 @@ export function SoundCloudCommentsPanel({
 
   const loadMore = async () => {
     if (!nextCursor || loadingMore) return;
+    const gen = trackGenRef.current;
+    const reqTrackId = trackId;
     setLoadingMore(true);
     try {
-      const page = await fetchSoundCloudComments(trackId, 60, nextCursor);
-      setExtraComments((prev) => [...prev, ...page.comments]);
-      setNextCursor(page.nextHref);
+      const page = await fetchSoundCloudComments(reqTrackId, 60, nextCursor);
+      if (trackGenRef.current !== gen) return;
+      // Merge extra pages directly into the shared query cache so waveform pins
+      // and the FullScreenPlayer live pill see comments beyond the first 60,
+      // and changing nextHref never wipes already-loaded pages.
+      queryClient.setQueryData<SoundCloudCommentsResult>(soundCloudKeys.comments(reqTrackId, 60), (prev) => {
+        if (!prev) return page;
+        const seen = new Set(prev.comments.map((c) => c.id));
+        return {
+          comments: [...prev.comments, ...page.comments.filter((c) => !seen.has(c.id))],
+          nextHref: page.nextHref,
+        };
+      });
     } catch (err) {
+      if (trackGenRef.current !== gen) return;
       toast(err instanceof Error && err.message.trim() ? err.message : 'Couldn’t load more comments');
     } finally {
-      setLoadingMore(false);
+      if (trackGenRef.current === gen) setLoadingMore(false);
     }
   };
 
@@ -141,13 +151,19 @@ export function SoundCloudCommentsPanel({
     e.preventDefault();
     const text = draft.trim();
     if (!text || postComment.isPending || !scSignedIn) return;
+    if (text.length > 1000) {
+      toast('Comments must be 1000 characters or fewer.');
+      return;
+    }
+    const gen = trackGenRef.current;
+    const submitTrackId = trackId;
     const currentSec = canSeek ? (getPlayhead()?.sec ?? playheadSec) : -1;
     const timestampMs = canSeek && includeTimestamp && currentSec >= 0 ? Math.round(currentSec * 1000) : null;
     postComment.mutate(
-      { trackId, body: text, timestampMs },
+      { trackId: submitTrackId, body: text, timestampMs },
       {
         onSuccess: () => {
-          setDraft('');
+          if (trackGenRef.current === gen) setDraft('');
           toast(timestampMs != null ? `Comment posted at ${clock(timestampMs / 1000)}` : 'Comment posted');
         },
         onError: (err) =>
@@ -281,6 +297,11 @@ export function SoundCloudCommentsPanel({
             </button>
           )}
         </div>
+      )}
+      {showComposer && !scSignedIn && (
+        <p className={`mt-3 shrink-0 border-t pt-3 text-center text-[12px] ${tone.composerBorder} ${tone.empty}`}>
+          {scSessionExpired ? 'Your SoundCloud session expired — sign in again to post comments.' : 'Sign in to SoundCloud to post a comment.'}
+        </p>
       )}
       {showComposer && scSignedIn && (
         <form onSubmit={handleSubmit} className={`mt-3 flex shrink-0 flex-col gap-1.5 border-t pt-3 ${tone.composerBorder}`}>

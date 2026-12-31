@@ -152,6 +152,34 @@ const handle = createDispatcher({
       sawNewCookie: false,
     });
   },
+  onSoundCloudChallenge: (challengeUrl) => {
+    try {
+      const parsed = new URL(challengeUrl);
+      if (parsed.protocol !== 'https:' || !/(^|\.)(captcha-delivery\.com|datadome\.co)$/i.test(parsed.hostname)) {
+        return;
+      }
+      broadcast({
+        event: 'soundcloud.verification',
+        data: {
+          status: 'required',
+          message:
+            'SoundCloud verification required — complete the check in the opened browser tab, then retry your action.',
+        },
+      });
+      void browser.tabs.create({ url: parsed.toString() }).catch(() => {
+        broadcast({
+          event: 'soundcloud.verification',
+          data: {
+            status: 'dismissed',
+            message:
+              'SoundCloud verification is required, but BitChord could not open the verification tab. Open soundcloud.com in your browser, complete the check, and retry.',
+          },
+        });
+      });
+    } catch {
+      // Ignore malformed challenge URLs.
+    }
+  },
 });
 
 /**

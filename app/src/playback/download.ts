@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { proxied } from '@/addons/media';
+import { useAddons } from '@/addons/store';
 import { addonStreamFor, isAddonKey, streamForKey, type ResolvedAddonStream } from '@/addons/resolve';
 import { isLossless } from '@/addons/format';
 import { fetchTrackLinks } from '@/data/music/api';
@@ -366,6 +367,37 @@ async function addonCopy(
   quality: DownloadQuality,
   signal: AbortSignal,
 ): Promise<ResolvedAddonStream | null> {
+  if (isSoundCloudKey(track.videoId)) {
+    const scMeta = getSoundCloudTrackMeta(track.videoId);
+    const isKnownPreview = Boolean(track.preview || scMeta?.snipped);
+    const tryFullMatch = async () => {
+      if (!useAddons.getState().soundCloudAutoMatchPreviews) return null;
+      return addonStreamFor(
+        {
+          title: track.title,
+          artist: track.artists.map((a) => a.name).join(', '),
+          album: track.album?.name ?? null,
+          durationSec: track.durationSec,
+        },
+        signal,
+        { exclude: 'soundcloud', forDownload: true, requireLossless: quality === 'lossless' },
+      );
+    };
+    if (isKnownPreview) {
+      const matched = await tryFullMatch();
+      if (matched) return matched;
+      throw new Error('This SoundCloud track is a 30-second preview and cannot be downloaded as a full track.');
+    }
+    try {
+      return await streamForKey(track.videoId, { fresh: true, forDownload: true });
+    } catch (err) {
+      if (err instanceof Error && /30-second preview|HLS/i.test(err.message)) {
+        const matched = await tryFullMatch();
+        if (matched) return matched;
+      }
+      throw err;
+    }
+  }
   if (isAddonKey(track.videoId)) return streamForKey(track.videoId, { fresh: true, forDownload: true });
   if (quality === 'high' || quality === 'standard') return null;
   const stream = await addonStreamFor(
@@ -626,6 +658,7 @@ async function save(
       saveResolvedLyrics(track, lyrics, path, name),
       saveAnimatedArtSidecar(track, animatedArt, path, name),
     ]);
+    setProgress(track.videoId, null);
     setDownloadedEntry(track.videoId, path, {
       track,
       ext,
@@ -794,9 +827,13 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
     }
     const reason = error instanceof Error ? error.message : String(error);
     trackLog.e(`download failed: ${reason}`, id);
+    const showSpecific =
+      reason.includes('does not allow downloads') ||
+      reason.includes('30-second preview') ||
+      reason.includes('HLS');
     if (controllers.get(id) === abort) {
-      setFailure(id, reason.includes('does not allow downloads') ? reason : 'Download failed');
-      if (!silent) toast(reason.includes('does not allow downloads') ? reason : 'Couldn’t download this song');
+      setFailure(id, showSpecific ? reason : 'Download failed');
+      if (!silent) toast(showSpecific ? reason : 'Couldn’t download this song');
     }
     return false;
   } finally {

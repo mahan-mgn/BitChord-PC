@@ -164,6 +164,7 @@ function SoundCloudPlaylistChoices({
   const createPlaylist = useCreateSoundCloudPlaylist();
   const [creating, setCreating] = useState(false);
   const [newTitle, setNewTitle] = useState('');
+  const [newSharing, setNewSharing] = useState<'private' | 'public'>('private');
   const count = trackIds.length;
   const ownedSet = new Set(libraryState.data?.ownedPlaylistIds ?? []);
   const editable = (playlists.data ?? []).filter(
@@ -183,13 +184,13 @@ function SoundCloudPlaylistChoices({
         </MenuItem>
       ) : (
         <form
-          className="flex items-center gap-1.5 px-2 py-1.5"
+          className="flex flex-col gap-1.5 px-2 py-1.5"
           onSubmit={(e) => {
             e.preventDefault();
             const title = newTitle.trim();
             if (!title || createPlaylist.isPending) return;
             createPlaylist.mutate(
-              { title, sharing: 'public', trackIds },
+              { title, sharing: newSharing, trackIds },
               {
                 onSuccess: () => {
                   toast(`Created “${title}”`);
@@ -203,21 +204,49 @@ function SoundCloudPlaylistChoices({
             );
           }}
         >
-          <input
-            type="text"
-            value={newTitle}
-            onChange={(e) => setNewTitle(e.target.value)}
-            placeholder="Playlist title"
-            autoFocus
-            className="min-w-0 flex-1 rounded-[7px] border border-quaternary bg-quinary px-2 py-1 type-caption-1 text-primary outline-none placeholder:text-tertiary"
-          />
-          <button
-            type="submit"
-            disabled={!newTitle.trim() || createPlaylist.isPending}
-            className="rounded-[7px] bg-key px-2.5 py-1 type-caption-1 font-semibold text-white disabled:opacity-40"
-          >
-            Add
-          </button>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="Playlist title"
+              autoFocus
+              className="min-w-0 flex-1 rounded-[7px] border border-quaternary bg-quinary px-2 py-1 type-caption-1 text-primary outline-none placeholder:text-tertiary"
+            />
+            <button
+              type="submit"
+              disabled={!newTitle.trim() || createPlaylist.isPending}
+              className="rounded-[7px] bg-key px-2.5 py-1 type-caption-1 font-semibold text-white disabled:opacity-40"
+            >
+              Add
+            </button>
+          </div>
+          <div className="flex items-center gap-1" role="group" aria-label="Playlist visibility">
+            <button
+              type="button"
+              aria-pressed={newSharing === 'private'}
+              onClick={() => setNewSharing('private')}
+              className={
+                newSharing === 'private'
+                  ? 'rounded-pill bg-pill-bg px-2 py-0.5 type-caption-2 font-semibold text-pill'
+                  : 'rounded-pill bg-quinary px-2 py-0.5 type-caption-2 text-secondary hover:bg-quaternary'
+              }
+            >
+              Private
+            </button>
+            <button
+              type="button"
+              aria-pressed={newSharing === 'public'}
+              onClick={() => setNewSharing('public')}
+              className={
+                newSharing === 'public'
+                  ? 'rounded-pill bg-pill-bg px-2 py-0.5 type-caption-2 font-semibold text-pill'
+                  : 'rounded-pill bg-quinary px-2 py-0.5 type-caption-2 text-secondary hover:bg-quaternary'
+              }
+            >
+              Public
+            </button>
+          </div>
         </form>
       )}
       {playlists.isPending && (
@@ -543,6 +572,7 @@ function SoundCloudQuickActionsGroup({ track }: { track: Track }) {
   const libraryState = useSoundCloudLibraryState();
   const setLike = useSetSoundCloudTrackLike();
   const setRepost = useSetSoundCloudTrackRepost();
+  const libraryKnown = Boolean(libraryState.data) && !libraryState.isError;
   const liked = (libraryState.data?.likedTrackIds ?? []).includes(scId);
   const reposted = (libraryState.data?.repostedTrackIds ?? []).includes(scId);
 
@@ -551,9 +581,9 @@ function SoundCloudQuickActionsGroup({ track }: { track: Track }) {
       {scSignedIn && (
         <MenuQuickAction
           icon={<Heart size={19} strokeWidth={2.1} className={liked ? 'fill-[#ff5500] text-[#ff5500]' : undefined} />}
-          label={liked ? 'Liked' : 'Like'}
+          label={libraryKnown ? (liked ? 'Liked' : 'Like') : 'Like…'}
           active={liked}
-          disabled={libraryState.isPending || setLike.isPending}
+          disabled={!libraryKnown || setLike.isPending}
           onSelect={() =>
             setLike.mutate(
               { trackId: scId, liked: !liked },
@@ -570,9 +600,9 @@ function SoundCloudQuickActionsGroup({ track }: { track: Track }) {
       {scSignedIn && (
         <MenuQuickAction
           icon={<Repeat2 size={20} strokeWidth={2.2} />}
-          label={reposted ? 'Reposted' : 'Repost'}
+          label={libraryKnown ? (reposted ? 'Reposted' : 'Repost') : 'Repost…'}
           active={reposted}
-          disabled={libraryState.isPending || setRepost.isPending}
+          disabled={!libraryKnown || setRepost.isPending}
           onSelect={() =>
             setRepost.mutate(
               { trackId: scId, reposted: !reposted },

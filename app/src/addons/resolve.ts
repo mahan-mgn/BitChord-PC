@@ -251,11 +251,30 @@ async function soundCloudStreamOf(trackId: string, forDownload = false): Promise
     answer = await fetchSoundCloudStream(trackId, formatChoice);
   } catch (error) {
     trackLog.w(`${SOUNDCLOUD_SOURCE_NAME}: stream failed for ${trackId}: ${describe(error)}`);
+    if (forDownload) throw error;
     return null;
   }
   if (!answer || !answer.url) {
     trackLog.w(`${SOUNDCLOUD_SOURCE_NAME}: no stream for ${trackId}`);
     return null;
+  }
+  const key = soundCloudTrackKey(trackId);
+  const meta = getSoundCloudTrackMeta(key);
+  if (forDownload && (answer.snipped || meta?.snipped)) {
+    trackLog.w(`${SOUNDCLOUD_SOURCE_NAME}: refusing to download 30s preview for ${trackId}`);
+    throw new Error('This SoundCloud track is a 30-second preview and cannot be downloaded as a full track.');
+  }
+  // If user preferred a segmented MP3/Opus stream for playback, retry 'auto' for downloads to prefer CMAF AAC or progressive MP3.
+  if (forDownload && answer.transport && !DOWNLOADABLE_SEGMENTED_CODECS.has(answer.codec ?? '') && formatChoice !== 'auto') {
+    const fallback = await fetchSoundCloudStream(trackId, 'auto').catch(() => null);
+    if (fallback?.url && !(fallback.snipped || meta?.snipped)) {
+      answer = fallback;
+    }
+  }
+  if (forDownload && answer.transport && !DOWNLOADABLE_SEGMENTED_CODECS.has(answer.codec ?? '')) {
+    const fmt = (answer.codec ?? 'HLS').toUpperCase();
+    trackLog.w(`${SOUNDCLOUD_SOURCE_NAME}: refusing unsupported segmented download format (${fmt}) for ${trackId}`);
+    throw new Error(`SoundCloud only offers ${fmt}-HLS for this track, which cannot be downloaded as an offline file.`);
   }
   const codec = answer.codec ?? null;
   const format: StreamFormat = {
@@ -269,8 +288,6 @@ async function soundCloudStreamOf(trackId: string, forDownload = false): Promise
     trackLog.w(`${SOUNDCLOUD_SOURCE_NAME}: answered with ${summary(format)}, but ${refusal}; passing`);
     return null;
   }
-  const key = soundCloudTrackKey(trackId);
-  const meta = getSoundCloudTrackMeta(key);
   const row = rows.get(key);
   return {
     url: answer.url,
@@ -326,7 +343,12 @@ async function matchAndStreamSoundCloud(
 
     for (const match of matches.slice(0, STREAM_ATTEMPTS)) {
       if (signal?.aborted) return null;
-      const stream = await soundCloudStreamOf(match.id, Boolean(opts.forDownload));
+      let stream: ResolvedAddonStream | null;
+      try {
+        stream = await soundCloudStreamOf(match.id, Boolean(opts.forDownload));
+      } catch {
+        continue;
+      }
       if (!stream) continue;
       if (opts.forDownload && stream.transport && !DOWNLOADABLE_SEGMENTED_CODECS.has(stream.format.codec ?? '')) continue;
       trackLog.d(`${SOUNDCLOUD_SOURCE_NAME} matched '${match.title}' by '${match.artist}' (${match.durationSec ?? '?'}s) → ${summary(stream.format)}`);

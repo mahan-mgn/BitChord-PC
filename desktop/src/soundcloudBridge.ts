@@ -26,8 +26,23 @@ const FORBIDDEN_FETCH_HEADERS = new Set([
 
 let bridgeWin: BrowserWindow | null = null;
 let readyPromise: Promise<boolean> | null = null;
+let refreshWin: BrowserWindow | null = null;
 let idleTimer: NodeJS.Timeout | null = null;
-let queue: Promise<unknown> = Promise.resolve();
+let writeQueue: Promise<unknown> = Promise.resolve();
+let refreshQueue: Promise<unknown> = Promise.resolve();
+
+function isAllowedApiUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.hostname.toLowerCase() !== ALLOWED_API_HOST) return false;
+    if (parsed.port && parsed.port !== '443') return false;
+    if (parsed.username || parsed.password) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function isSoundCloudWebUrl(raw: string | null | undefined): boolean {
   if (!raw) return false;
@@ -66,6 +81,11 @@ function scheduleIdleDispose(): void {
 
 export function resetSoundCloudBridge(): void {
   destroyWindow();
+  const rwin = refreshWin;
+  refreshWin = null;
+  if (rwin && !rwin.isDestroyed()) {
+    rwin.destroy();
+  }
 }
 
 async function ensureReady(): Promise<boolean> {
@@ -150,14 +170,13 @@ async function readFreshSoundCloudTokenCookie(staleToken: string | null): Promis
  */
 export const refreshSoundCloudSession: SessionRefresher = (staleToken) => {
   const run = async (): Promise<string | null> => {
-    clearIdleTimer();
     let pollTimer: NodeJS.Timeout | null = null;
     let onCookieChanged: ((_event: Electron.Event, cookie: Electron.Cookie, _cause: string, removed: boolean) => void) | null = null;
     try {
       const alreadyFresh = await readFreshSoundCloudTokenCookie(staleToken);
       if (alreadyFresh) return alreadyFresh;
 
-      if (!bridgeWin || bridgeWin.isDestroyed()) {
+      if (!refreshWin || refreshWin.isDestroyed()) {
         const win = new BrowserWindow({
           show: false,
           width: 1024,
@@ -170,16 +189,15 @@ export const refreshSoundCloudSession: SessionRefresher = (staleToken) => {
             backgroundThrottling: false,
           },
         });
-        bridgeWin = win;
+        refreshWin = win;
         win.webContents.setAudioMuted(true);
         win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
         win.on('closed', () => {
-          if (bridgeWin === win) bridgeWin = null;
-          readyPromise = null;
+          if (refreshWin === win) refreshWin = null;
         });
       }
 
-      const win = bridgeWin;
+      const win = refreshWin;
       const freshToken = await new Promise<string | null>((resolve) => {
         let settled = false;
         const onNav = (_e: Electron.Event, url: string) => checkUrl(url);
@@ -247,32 +265,32 @@ export const refreshSoundCloudSession: SessionRefresher = (staleToken) => {
     } finally {
       if (pollTimer) clearInterval(pollTimer);
       if (onCookieChanged) session.defaultSession.cookies.removeListener('changed', onCookieChanged);
-      scheduleIdleDispose();
+      const rwin = refreshWin;
+      refreshWin = null;
+      if (rwin && !rwin.isDestroyed()) rwin.destroy();
     }
   };
 
-  const next = queue.then(run, run);
-  queue = next.catch(() => undefined);
+  // Refresh runs on its own low-priority lane so a slow token refresh never blocks
+  // user writes past their client timeout and causes false UI rollbacks.
+  const next = refreshQueue.then(run, run);
+  refreshQueue = next.catch(() => undefined);
   return next;
 };
 
 export const executeSoundCloudWebRequest: WebRequestExecutor = (request) => {
   const run = async (): Promise<WebRequestResponse | null> => {
-    let parsed: URL;
-    try {
-      parsed = new URL(request.url);
-    } catch {
-      return null;
-    }
-    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== ALLOWED_API_HOST) {
-      return null;
+    if (!isAllowedApiUrl(request.url)) {
+      return { status: 0, body: '', notSent: true };
     }
 
     clearIdleTimer();
     try {
       const ready = await ensureReady();
       const win = bridgeWin;
-      if (!ready || !win || win.isDestroyed()) return null;
+      if (!ready || !win || win.isDestroyed()) {
+        return { status: 0, body: '', notSent: true };
+      }
 
       const safeHeaders: Record<string, string> = {};
       for (const [k, v] of Object.entries(request.headers)) {
@@ -327,7 +345,7 @@ export const executeSoundCloudWebRequest: WebRequestExecutor = (request) => {
     }
   };
 
-  const next = queue.then(run, run);
-  queue = next.catch(() => undefined);
+  const next = writeQueue.then(run, run);
+  writeQueue = next.catch(() => undefined);
   return next;
 };

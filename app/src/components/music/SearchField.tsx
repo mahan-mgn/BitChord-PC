@@ -133,6 +133,9 @@ export function SearchField({
             aria-label="Clear"
             onClick={() => {
               setValue('');
+              setOpen(false);
+              setActive(-1);
+              onSearch('');
               input.current?.focus();
             }}
           >

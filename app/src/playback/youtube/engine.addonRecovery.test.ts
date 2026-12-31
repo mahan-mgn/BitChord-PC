@@ -3,9 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const addonStreamForMock = vi.fn();
 const clearAddonLookupsMock = vi.fn();
+const streamForKeyMock = vi.fn();
 const pinMock = vi.fn();
 const unpinMock = vi.fn();
 const refuseUpgradesMock = vi.fn();
+let mockAutoMatchPreviews = true;
 
 vi.mock('shaka-player/dist/shaka-player.compiled', () => ({
   default: {
@@ -33,7 +35,18 @@ vi.mock('@/addons/resolve', () => ({
   addonStreamFor: (...args: unknown[]) => addonStreamForMock(...args),
   clearAddonLookups: (...args: unknown[]) => clearAddonLookupsMock(...args),
   isAddonKey: (key: string) => key.startsWith('src:'),
-  streamForKey: vi.fn(),
+  streamForKey: (...args: unknown[]) => streamForKeyMock(...args),
+}));
+
+vi.mock('@/addons/store', () => ({
+  useAddons: {
+    getState: () => ({
+      soundCloudAutoMatchPreviews: mockAutoMatchPreviews,
+      soundCloudEnabled: true,
+      soundCloudMatchTracks: true,
+      directSourceStream: false,
+    }),
+  },
 }));
 
 vi.mock('@/addons/upgrade', () => ({
@@ -116,12 +129,14 @@ describe('YouTubeEngine addon recovery', () => {
   beforeEach(() => {
     addonStreamForMock.mockReset();
     clearAddonLookupsMock.mockReset();
+    streamForKeyMock.mockReset();
     pinMock.mockReset();
     unpinMock.mockReset();
     refuseUpgradesMock.mockReset();
+    mockAutoMatchPreviews = true;
   });
 
-  it('refreshes the addon stream URL once at currentTime before falling back to YouTube on a second failure', async () => {
+  it('refreshes the addon stream URL and falls back to YouTube after max rapid consecutive failures', async () => {
     const engine = new YouTubeEngine(makeAudio());
     const recovered: LoadedTrack[] = [];
     engine.onRecovered = (t) => recovered.push(t);
@@ -135,28 +150,109 @@ describe('YouTubeEngine addon recovery', () => {
       addonPlaying: {
         key: 'vid-1',
         meta: { title: 'Song', artist: 'Artist', album: null, durationSec: 200, artworkUrl: null },
-        retried: false,
+        retries: 0,
+        lastRecoveryAt: 0,
+      },
+    });
+
+    addonStreamForMock.mockResolvedValue(sampleStream);
+
+    // Rapid consecutive errors retry up to MAX_ADDON_RECOVERIES (3), then fall back to YouTube.
+    for (let i = 1; i <= 3; i++) {
+      (engine as unknown as { onShakaError: (e: unknown) => void }).onShakaError({ severity: 2, code: 1002 });
+      await vi.waitFor(() => expect(recovered).toHaveLength(i));
+    }
+
+    expect(clearAddonLookupsMock).toHaveBeenCalledTimes(3);
+    expect(addonStreamForMock).toHaveBeenCalledTimes(3);
+    expect(startAddonMock).toHaveBeenCalledWith(expect.anything(), 'vid-1', sampleStream, expect.anything(), 42.5, true, expect.any(Number), true);
+    expect(refuseUpgradesMock).not.toHaveBeenCalled();
+    expect(loadMock).not.toHaveBeenCalled();
+
+    // 4th rapid error exceeds cap: refuses upgrades and falls back to YouTube at 42.5s
+    (engine as unknown as { onShakaError: (e: unknown) => void }).onShakaError({ severity: 2, code: 1002 });
+    await vi.waitFor(() => expect(recovered).toHaveLength(4));
+
+    expect(refuseUpgradesMock).toHaveBeenCalledWith('vid-1');
+    expect(loadMock).toHaveBeenCalledWith('vid-1', expect.objectContaining({ startSec: 42.5, autoplay: true, youtubeOnly: true }));
+  });
+
+  it('P1 #11: routes SoundCloud recovery through preview fallback instead of resuming a 30s snipped preview', async () => {
+    const audio = makeAudio();
+    (audio as { currentTime: number }).currentTime = 120;
+    const engine = new YouTubeEngine(audio);
+    const recovered: LoadedTrack[] = [];
+    engine.onRecovered = (t) => recovered.push(t);
+
+    const previewStream = {
+      ...sampleStream,
+      configId: 'soundcloud',
+      sourceName: 'SoundCloud',
+      trackId: '555',
+      url: 'https://cf-media.sndcdn.com/preview-30s.mp3',
+      snipped: true,
+    };
+    const fullFallbackLoaded = sampleLoaded('TestAddon');
+    const previewFallbackMock = vi.fn(async () => fullFallbackLoaded);
+    const startAddonMock = vi.fn(async () => sampleLoaded('SoundCloud'));
+
+    Object.assign(engine as unknown as Record<string, unknown>, {
+      ensurePlayer: vi.fn(async () => ({})),
+      resolveSoundCloudPreviewFallback: previewFallbackMock,
+      startAddonStream: startAddonMock,
+      addonPlaying: {
+        key: 'src:soundcloud::555',
+        meta: { title: 'Go+ Track', artist: 'Artist', album: null, durationSec: 240, artworkUrl: null },
+        retries: 0,
+        lastRecoveryAt: 0,
+      },
+    });
+
+    streamForKeyMock.mockResolvedValueOnce(previewStream);
+
+    (engine as unknown as { onShakaError: (e: unknown) => void }).onShakaError({ severity: 2, code: 1002 });
+    await vi.waitFor(() => expect(recovered).toHaveLength(1));
+
+    expect(streamForKeyMock).toHaveBeenCalledWith('src:soundcloud::555', { fresh: true });
+    expect(previewFallbackMock).toHaveBeenCalledWith(
+      expect.anything(),
+      'src:soundcloud::555',
+      expect.objectContaining({ title: 'Go+ Track' }),
+      120,
+      true,
+      expect.any(Number),
+    );
+    expect(startAddonMock).not.toHaveBeenCalled();
+    expect(recovered[0]).toBe(fullFallbackLoaded);
+  });
+
+  it('P1 #11: resets retry counter after a stable playback window (>15s) so a second interruption recovers', async () => {
+    const engine = new YouTubeEngine(makeAudio());
+    const recovered: LoadedTrack[] = [];
+    engine.onRecovered = (t) => recovered.push(t);
+
+    const startAddonMock = vi.fn(async () => sampleLoaded('TestAddon'));
+    const loadMock = vi.fn(async () => sampleLoaded('VISIONOS'));
+    Object.assign(engine as unknown as Record<string, unknown>, {
+      ensurePlayer: vi.fn(async () => ({})),
+      startAddonStream: startAddonMock,
+      load: loadMock,
+      addonPlaying: {
+        key: 'vid-1',
+        meta: { title: 'Song', artist: 'Artist', album: null, durationSec: 200, artworkUrl: null },
+        retries: 3,
+        lastRecoveryAt: Date.now() - 20_000,
       },
     });
 
     addonStreamForMock.mockResolvedValueOnce(sampleStream);
 
-    // 1st critical error: retries addon with fresh lookup at 42.5s
     (engine as unknown as { onShakaError: (e: unknown) => void }).onShakaError({ severity: 2, code: 1002 });
     await vi.waitFor(() => expect(recovered).toHaveLength(1));
 
-    expect(clearAddonLookupsMock).toHaveBeenCalledTimes(1);
-    expect(addonStreamForMock).toHaveBeenCalledTimes(1);
-    expect(startAddonMock).toHaveBeenCalledWith(expect.anything(), 'vid-1', sampleStream, expect.anything(), 42.5, true, expect.any(Number), true);
-    expect(refuseUpgradesMock).not.toHaveBeenCalled();
+    expect(startAddonMock).toHaveBeenCalledTimes(1);
     expect(loadMock).not.toHaveBeenCalled();
-
-    // 2nd critical error after retry: refuses upgrades and falls back to YouTube at 42.5s
-    (engine as unknown as { onShakaError: (e: unknown) => void }).onShakaError({ severity: 2, code: 1002 });
-    await vi.waitFor(() => expect(recovered).toHaveLength(2));
-
-    expect(refuseUpgradesMock).toHaveBeenCalledWith('vid-1');
-    expect(loadMock).toHaveBeenCalledWith('vid-1', expect.objectContaining({ startSec: 42.5, autoplay: true, youtubeOnly: true }));
+    expect((engine as unknown as { addonPlaying: { retries: number } }).addonPlaying.retries).toBe(1);
   });
 
   it('falls back to YouTube when the fresh addon retry finds no stream', async () => {
@@ -171,7 +267,8 @@ describe('YouTubeEngine addon recovery', () => {
       addonPlaying: {
         key: 'vid-1',
         meta: { title: 'Song', artist: 'Artist', album: null, durationSec: 200, artworkUrl: null },
-        retried: false,
+        retries: 0,
+        lastRecoveryAt: 0,
       },
     });
 
@@ -197,7 +294,8 @@ describe('YouTubeEngine addon recovery', () => {
       addonPlaying: {
         key: 'vid-1',
         meta: { title: 'Song', artist: 'Artist', album: null, durationSec: 200, artworkUrl: null },
-        retried: true,
+        retries: 3,
+        lastRecoveryAt: Date.now(),
       },
     });
     (engine as unknown as { onShakaError: (e: unknown) => void }).onShakaError({ severity: 2, code: 1002 });
@@ -210,7 +308,7 @@ describe('YouTubeEngine addon recovery', () => {
     const meta = { title: 'Song', artist: 'Artist', album: null, durationSec: 200, artworkUrl: null };
     const loadMock = vi.fn(async () => ({ videoId: 'vid-1' }));
     Object.assign(engine as unknown as Record<string, unknown>, {
-      addonPlaying: { key: 'vid-1', meta, retried: false },
+      addonPlaying: { key: 'vid-1', meta, retries: 0, lastRecoveryAt: 0 },
       load: loadMock,
     });
 

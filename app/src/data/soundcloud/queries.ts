@@ -10,9 +10,13 @@ import type {
   SoundCloudUsersPage,
 } from '@bitchord/shared/bridge';
 import { queryOptions, useInfiniteQuery, useMutation, useQuery, type InfiniteData } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useMemo, useEffect } from 'react';
 import { useSoundCloudAuth, useSoundCloudAvailable, useSoundCloudSignedIn } from '@/extension/useSoundCloudAuth';
 import { mergeSoundCloudHistory, useSoundCloudLocalHistory } from './localHistory';
+import {
+  isTimeoutOrUnknownOutcomeError,
+  runSoundCloudWriteWithVerification,
+} from './verification';
 import { queryClient } from '@/lib/queryClient';
 import {
   createSoundCloudPlaylist,
@@ -39,6 +43,7 @@ import {
   getSoundCloudPlaylistMeta,
   getSoundCloudTrackMeta,
   isSoundCloudUrl,
+  markSoundCloudPlaylistDeleted,
   postSoundCloudComment,
   rememberSoundCloudPlaylist,
   renameSoundCloudPlaylist,
@@ -341,6 +346,11 @@ export function useSoundCloudHistory(enabled = true) {
     enabled: signedIn && enabled,
     staleTime: 2 * 60_000,
   });
+  useEffect(() => {
+    if (userId && query.data && query.data.length > 0) {
+      useSoundCloudLocalHistory.getState().reconcileWithServer(userId, query.data);
+    }
+  }, [userId, query.data]);
   const data = useMemo(() => {
     if (!query.data && (!localTracks || localTracks.length === 0)) return undefined;
     return mergeSoundCloudHistory(localTracks, query.data, 50);
@@ -475,11 +485,16 @@ export function usePostSoundCloudComment() {
       timestampMs?: number | null;
     }) => postSoundCloudComment(trackId, body, timestampMs),
     onSuccess: (created, { trackId }) => {
-      queryClient.setQueryData<SoundCloudCommentsResult>(soundCloudKeys.comments(trackId, 60), (prev) =>
-        prev
-          ? { ...prev, comments: [created, ...prev.comments.filter((c) => c.id !== created.id)] }
-          : { comments: [created], nextHref: null },
-      );
+      const key = soundCloudKeys.comments(trackId, 60);
+      const prev = queryClient.getQueryData<SoundCloudCommentsResult>(key);
+      if (prev) {
+        queryClient.setQueryData<SoundCloudCommentsResult>(key, {
+          ...prev,
+          comments: [created, ...prev.comments.filter((c) => c.id !== created.id)],
+        });
+      } else {
+        void queryClient.invalidateQueries({ queryKey: key });
+      }
     },
   });
 }
@@ -505,6 +520,18 @@ function restoreSnapshots(snapshot: QuerySnapshot | undefined): void {
   if (!snapshot) return;
   for (const [key, data] of snapshot) {
     queryClient.setQueryData(key, data);
+  }
+}
+
+function cancelQueries(prefixes: ReadonlyArray<readonly unknown[]>): void {
+  for (const queryKey of prefixes) {
+    void queryClient.cancelQueries({ queryKey });
+  }
+}
+
+function invalidateQueries(prefixes: ReadonlyArray<readonly unknown[]>): void {
+  for (const queryKey of prefixes) {
+    void queryClient.invalidateQueries({ queryKey });
   }
 }
 
@@ -672,16 +699,19 @@ function removePlaylistAcrossLists(playlistId: string): void {
 
 export function useSetSoundCloudTrackLike() {
   return useMutation({
-    mutationFn: ({ trackId, liked }: { trackId: string; liked: boolean }) => setSoundCloudTrackLike(trackId, liked),
+    mutationFn: ({ trackId, liked }: { trackId: string; liked: boolean }) =>
+      runSoundCloudWriteWithVerification('Like track', () => setSoundCloudTrackLike(trackId, liked)),
     onMutate: ({ trackId, liked }) => {
       const myId = currentSoundCloudUserId();
-      const snapshots = snapshotQueries([
+      const prefixes: ReadonlyArray<readonly unknown[]> = [
         soundCloudKeys.libraryState,
         soundCloudKeys.playlist('likes'),
         ['soundcloud', 'library', 'likedTracks'],
         soundCloudKeys.trackDetails(trackId),
         ...(myId ? [soundCloudKeys.user(myId)] : []),
-      ]);
+      ];
+      cancelQueries(prefixes);
+      const snapshots = snapshotQueries(prefixes);
       const prevState = queryClient.getQueryData<SoundCloudLibraryState>(soundCloudKeys.libraryState);
       const wasLiked = (prevState?.likedTrackIds ?? []).includes(trackId);
       const trackMeta =
@@ -714,9 +744,13 @@ export function useSetSoundCloudTrackLike() {
             : removeById(prev.likes, trackId),
         }));
       }
-      return { snapshots };
+      return { snapshots, prefixes };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, _vars, ctx) => {
+      if (isTimeoutOrUnknownOutcomeError(err)) {
+        if (ctx?.prefixes) invalidateQueries(ctx.prefixes);
+        return;
+      }
       restoreSnapshots(ctx?.snapshots);
     },
     onSuccess: (_data, { trackId }) => {
@@ -733,15 +767,17 @@ export function useSetSoundCloudTrackLike() {
 export function useSetSoundCloudTrackRepost() {
   return useMutation({
     mutationFn: ({ trackId, reposted }: { trackId: string; reposted: boolean }) =>
-      setSoundCloudTrackRepost(trackId, reposted),
+      runSoundCloudWriteWithVerification('Repost track', () => setSoundCloudTrackRepost(trackId, reposted)),
     onMutate: ({ trackId, reposted }) => {
       const myId = currentSoundCloudUserId();
-      const snapshots = snapshotQueries([
+      const prefixes: ReadonlyArray<readonly unknown[]> = [
         soundCloudKeys.libraryState,
         soundCloudKeys.reposts,
         soundCloudKeys.trackDetails(trackId),
         ...(myId ? [soundCloudKeys.user(myId)] : []),
-      ]);
+      ];
+      cancelQueries(prefixes);
+      const snapshots = snapshotQueries(prefixes);
       const prevState = queryClient.getQueryData<SoundCloudLibraryState>(soundCloudKeys.libraryState);
       const wasReposted = (prevState?.repostedTrackIds ?? []).includes(trackId);
       const trackMeta =
@@ -777,9 +813,13 @@ export function useSetSoundCloudTrackRepost() {
             : removeById(prev.reposts, trackId),
         }));
       }
-      return { snapshots };
+      return { snapshots, prefixes };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, _vars, ctx) => {
+      if (isTimeoutOrUnknownOutcomeError(err)) {
+        if (ctx?.prefixes) invalidateQueries(ctx.prefixes);
+        return;
+      }
       restoreSnapshots(ctx?.snapshots);
     },
     onSuccess: (_data, { trackId }) => {
@@ -795,15 +835,17 @@ export function useSetSoundCloudTrackRepost() {
 export function useSetSoundCloudPlaylistLike() {
   return useMutation({
     mutationFn: ({ playlistId, liked }: { playlistId: string; liked: boolean }) =>
-      setSoundCloudPlaylistLike(playlistId, liked),
+      runSoundCloudWriteWithVerification('Like playlist', () => setSoundCloudPlaylistLike(playlistId, liked)),
     onMutate: ({ playlistId, liked }) => {
       const myId = currentSoundCloudUserId();
-      const snapshots = snapshotQueries([
+      const prefixes: ReadonlyArray<readonly unknown[]> = [
         soundCloudKeys.libraryState,
         soundCloudKeys.playlists,
         soundCloudKeys.playlist(playlistId),
         ...(myId ? [soundCloudKeys.user(myId)] : []),
-      ]);
+      ];
+      cancelQueries(prefixes);
+      const snapshots = snapshotQueries(prefixes);
       const prevState = queryClient.getQueryData<SoundCloudLibraryState>(soundCloudKeys.libraryState);
       const wasLiked = (prevState?.likedPlaylistIds ?? []).includes(playlistId);
       const isOwned = (prevState?.ownedPlaylistIds ?? []).includes(playlistId);
@@ -836,9 +878,13 @@ export function useSetSoundCloudPlaylistLike() {
             : removeById(prev.likedPlaylists, playlistId),
         }));
       }
-      return { snapshots };
+      return { snapshots, prefixes };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, _vars, ctx) => {
+      if (isTimeoutOrUnknownOutcomeError(err)) {
+        if (ctx?.prefixes) invalidateQueries(ctx.prefixes);
+        return;
+      }
       restoreSnapshots(ctx?.snapshots);
     },
     onSuccess: (_data, { playlistId }) => {
@@ -854,15 +900,17 @@ export function useSetSoundCloudPlaylistLike() {
 export function useSetSoundCloudPlaylistRepost() {
   return useMutation({
     mutationFn: ({ playlistId, reposted }: { playlistId: string; reposted: boolean }) =>
-      setSoundCloudPlaylistRepost(playlistId, reposted),
+      runSoundCloudWriteWithVerification('Repost playlist', () => setSoundCloudPlaylistRepost(playlistId, reposted)),
     onMutate: ({ playlistId, reposted }) => {
       const myId = currentSoundCloudUserId();
-      const snapshots = snapshotQueries([
+      const prefixes: ReadonlyArray<readonly unknown[]> = [
         soundCloudKeys.libraryState,
         soundCloudKeys.reposts,
         soundCloudKeys.playlist(playlistId),
         ...(myId ? [soundCloudKeys.user(myId)] : []),
-      ]);
+      ];
+      cancelQueries(prefixes);
+      const snapshots = snapshotQueries(prefixes);
       const prevState = queryClient.getQueryData<SoundCloudLibraryState>(soundCloudKeys.libraryState);
       const wasReposted = (prevState?.repostedPlaylistIds ?? []).includes(playlistId);
       const meta = playlistMetaFor(playlistId);
@@ -897,9 +945,13 @@ export function useSetSoundCloudPlaylistRepost() {
             : removeById(prev.repostedPlaylists, playlistId),
         }));
       }
-      return { snapshots };
+      return { snapshots, prefixes };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, _vars, ctx) => {
+      if (isTimeoutOrUnknownOutcomeError(err)) {
+        if (ctx?.prefixes) invalidateQueries(ctx.prefixes);
+        return;
+      }
       restoreSnapshots(ctx?.snapshots);
     },
     onSuccess: (_data, { playlistId }) => {
@@ -915,17 +967,19 @@ export function useSetSoundCloudPlaylistRepost() {
 export function useSetSoundCloudFollow() {
   return useMutation({
     mutationFn: ({ userId, following }: { userId: string; following: boolean }) =>
-      setSoundCloudFollow(userId, following),
+      runSoundCloudWriteWithVerification('Follow user', () => setSoundCloudFollow(userId, following)),
     onMutate: ({ userId, following }) => {
       const myId = currentSoundCloudUserId();
-      const snapshots = snapshotQueries([
+      const prefixes: ReadonlyArray<readonly unknown[]> = [
         soundCloudKeys.libraryState,
         soundCloudKeys.following,
         soundCloudKeys.user(userId),
         ...(myId
           ? [soundCloudKeys.user(myId), soundCloudKeys.userFollowings(myId), ['soundcloud', 'userFollowings', 'infinite', myId]]
           : []),
-      ]);
+      ];
+      cancelQueries(prefixes);
+      const snapshots = snapshotQueries(prefixes);
       const prevState = queryClient.getQueryData<SoundCloudLibraryState>(soundCloudKeys.libraryState);
       const wasFollowing = (prevState?.followingIds ?? []).includes(userId);
       mutateLibraryState((s) => ({
@@ -985,9 +1039,13 @@ export function useSetSoundCloudFollow() {
           );
         }
       }
-      return { snapshots };
+      return { snapshots, prefixes };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, _vars, ctx) => {
+      if (isTimeoutOrUnknownOutcomeError(err)) {
+        if (ctx?.prefixes) invalidateQueries(ctx.prefixes);
+        return;
+      }
       restoreSnapshots(ctx?.snapshots);
     },
     onSuccess: (_data, { userId }) => {
@@ -1009,13 +1067,13 @@ export function useCreateSoundCloudPlaylist() {
   return useMutation({
     mutationFn: ({
       title,
-      sharing = 'public',
+      sharing = 'private',
       trackIds = [],
     }: {
       title: string;
       sharing?: 'public' | 'private';
       trackIds?: string[];
-    }) => createSoundCloudPlaylist(title, sharing, trackIds),
+    }) => runSoundCloudWriteWithVerification('Create playlist', () => createSoundCloudPlaylist(title, sharing, trackIds)),
     onSuccess: (created) => {
       const myId = currentSoundCloudUserId();
       rememberSoundCloudPlaylist(created);
@@ -1062,24 +1120,26 @@ export function useUpdateSoundCloudPlaylistTracks() {
       const prevPlaylist = queryClient.getQueryData<SoundCloudPlaylist>(soundCloudKeys.playlist(playlistId));
       if (prevPlaylist?.tracks) {
         let nextTracks = prevPlaylist.tracks;
-        if (removeTrackId) {
-          nextTracks = removeById(nextTracks, removeTrackId);
-        } else if (addTrackIds?.length) {
-          const existing = new Set(nextTracks.map((t) => t.id));
-          const toAppend: SoundCloudTrack[] = [];
-          for (const tid of addTrackIds) {
-            if (existing.has(tid)) continue;
-            const meta = getSoundCloudTrackMeta(soundCloudTrackKey(tid));
-            if (meta) {
-              existing.add(tid);
-              toAppend.push(meta);
-            }
-          }
-          if (toAppend.length > 0) nextTracks = [...nextTracks, ...toAppend];
-        } else if (trackIds?.length) {
+        if (trackIds !== undefined) {
           const byId = new Map(nextTracks.map((t) => [t.id, t]));
-          const reordered = trackIds.map((id) => byId.get(id)).filter((t): t is SoundCloudTrack => Boolean(t));
-          if (reordered.length > 0) nextTracks = reordered;
+          nextTracks = trackIds.map((id) => byId.get(id)).filter((t): t is SoundCloudTrack => Boolean(t));
+        } else {
+          if (addTrackIds?.length) {
+            const existing = new Set(nextTracks.map((t) => t.id));
+            const toAppend: SoundCloudTrack[] = [];
+            for (const tid of addTrackIds) {
+              if (existing.has(tid)) continue;
+              const meta = getSoundCloudTrackMeta(soundCloudTrackKey(tid));
+              if (meta) {
+                existing.add(tid);
+                toAppend.push(meta);
+              }
+            }
+            if (toAppend.length > 0) nextTracks = [...nextTracks, ...toAppend];
+          }
+          if (removeTrackId) {
+            nextTracks = removeById(nextTracks, removeTrackId);
+          }
         }
         if (nextTracks !== prevPlaylist.tracks) {
           const nextArtwork = nextTracks.find((t) => t.artworkUrl)?.artworkUrl ?? prevPlaylist.artworkUrl;
@@ -1175,12 +1235,14 @@ export function useDeleteSoundCloudPlaylist() {
     mutationFn: ({ playlistId }: { playlistId: string }) => deleteSoundCloudPlaylist(playlistId),
     onMutate: ({ playlistId }) => {
       const myId = currentSoundCloudUserId();
-      const snapshots = snapshotQueries([
+      const prefixes: ReadonlyArray<readonly unknown[]> = [
         soundCloudKeys.playlists,
         soundCloudKeys.libraryState,
         soundCloudKeys.reposts,
         ...(myId ? [soundCloudKeys.user(myId)] : []),
-      ]);
+      ];
+      cancelQueries(prefixes);
+      const snapshots = snapshotQueries(prefixes);
       mutateLibraryState((s) => ({
         ...s,
         ownedPlaylistIds: toggleListId(s.ownedPlaylistIds, playlistId, false),
@@ -1188,13 +1250,19 @@ export function useDeleteSoundCloudPlaylist() {
         repostedPlaylistIds: toggleListId(s.repostedPlaylistIds, playlistId, false),
       }));
       removePlaylistAcrossLists(playlistId);
-      return { snapshots };
+      return { snapshots, prefixes };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, _vars, ctx) => {
+      if (isTimeoutOrUnknownOutcomeError(err)) {
+        if (ctx?.prefixes) invalidateQueries(ctx.prefixes);
+        return;
+      }
       restoreSnapshots(ctx?.snapshots);
     },
     onSuccess: (_data, { playlistId }) => {
       const myId = currentSoundCloudUserId();
+      markSoundCloudPlaylistDeleted(playlistId);
+      removePlaylistAcrossLists(playlistId);
       queryClient.removeQueries({ queryKey: soundCloudKeys.playlist(playlistId) });
       markStale(soundCloudKeys.playlists);
       markStale(soundCloudKeys.libraryState);
