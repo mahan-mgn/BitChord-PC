@@ -11,6 +11,7 @@ import { EmptyState, LoadError, LoadMoreError, LoadMoreFooter, NeedsExtension } 
 import { useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
 import type { Shelf, Track } from '@/data/music/types';
 import {
+  classifySoundCloudStreamItem,
   collectSoundCloudStream,
   filterVisibleSoundCloudTracks,
   SOUNDCLOUD_STREAM_SOURCE,
@@ -96,7 +97,7 @@ function SoundCloudHomeFeed() {
   const followedUserIds =
     libraryState.data && !libraryState.data.followingTruncated ? libraryState.data.followingIds : null;
   const streamPages = stream.data?.pages;
-  const { tracks: allStreamTracks, playlists: allStreamPlaylists } = useMemo(
+  const { tracks: allStreamTracks, playlists: allStreamPlaylists, trackActivity } = useMemo(
     () =>
       scAuth.state === 'ready'
         ? collectSoundCloudStream(streamPages ?? [], hidePreviews, {
@@ -329,8 +330,11 @@ function SoundCloudHomeFeed() {
   }
 
   const recentTracks = (history.data ?? []).slice(0, 20).map((t, i) => soundCloudTrackToTrack(t, i + 1));
-  // Stream · Following mirrors Library Stream canonical order with NO cross-shelf dedupe against Recently Played.
-  const streamTracks = allStreamTracks.map((t, i) => soundCloudTrackToTrack(t, i + 1));
+  // Stream · Following mirrors Library Stream's Uploads tab in exact release-time order
+  // with NO cross-shelf dedupe against Recently Played.
+  const streamTracks = allStreamTracks
+    .filter((t) => classifySoundCloudStreamItem(trackActivity[t.id], myUserName, myUserId) === 'upload')
+    .map((t, i) => soundCloudTrackToTrack(t, i + 1));
   const streamPlaylists = allStreamPlaylists.map(soundCloudPlaylistToMusicItem);
   const topTracks = filterVisibleSoundCloudTracks(topAll.data?.tracks ?? [], hidePreviews).map((t, i) =>
     soundCloudTrackToTrack(t, i + 1),
@@ -395,14 +399,14 @@ function SoundCloudHomeFeed() {
               />
             </div>
           )}
-          {scSignedIn && (scAuth.state !== 'ready' || (!stream.data && !stream.isError)) && <ShelfSkeleton kind="tracks" />}
+          {scSignedIn && (scAuth.state !== 'ready' || (!stream.data && !stream.isError)) && <ShelfSkeleton kind="square" />}
           {scSignedIn && scAuth.state === 'ready' && streamTracks.length > 0 && (
             <TrackShelf
               title="Stream · Following"
-              to="/soundcloud/stream"
+              to="/soundcloud/stream?filter=uploads"
               tracks={streamTracks}
               source={SOUNDCLOUD_STREAM_SOURCE}
-              flow="row"
+              layout="square"
             />
           )}
           {scSignedIn && streamPlaylists.length > 0 && (

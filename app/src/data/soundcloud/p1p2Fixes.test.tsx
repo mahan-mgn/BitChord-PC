@@ -238,7 +238,7 @@ describe('P1 + P2 regression suite', () => {
     expect(scroller.scrollTop).toBe(380);
   });
 
-  it('P2-2: Reposts tab order is an exact subsequence of All on both StreamView and FollowingCards, and shows reposted age diff', async () => {
+  it('P2-2: Reposts tab orders by exact repost time as an exact subsequence of All and shows original release age diff', async () => {
     installAuth();
     queryClient.setQueryData(soundCloudKeys.libraryState, {
       likedTrackIds: [],
@@ -259,7 +259,7 @@ describe('P1 + P2 regression suite', () => {
           trackActivity: {
             '1': { kind: 'upload', by: 'A', byId: '10', at: '2026-12-25T10:00:00Z' },
             '2': { kind: 'repost', by: 'Kixty', byId: '20', byActors: [{ id: '20', name: 'Kixty' }], at: '2026-12-28T12:00:00Z' },
-            // Reposted MUCH later than release: old bug put Nadaram Harfi #1 in Reposts!
+            // Reposted more recently (Dec 30 > Dec 28), so Nadaram Harfi sorts first in both All and Reposts.
             '3': { kind: 'repost', by: 'Ali Geramy', byId: '21', byActors: [{ id: '21', name: 'Ali Geramy' }], at: '2026-12-30T15:00:00Z' },
           },
           nextHref: null,
@@ -278,9 +278,9 @@ describe('P1 + P2 regression suite', () => {
       );
     });
     const streamTitles = [...container.querySelectorAll('[role=row] a[href^="/soundcloud/track/"]')].map((a) => a.textContent?.trim());
-    // Must keep release order: RepNewRel BEFORE Nadaram Harfi
-    expect(streamTitles).toEqual(['RepNewRel', 'Nadaram Harfi']);
-    expect(container.textContent).toContain('· reposted');
+    // Must order by exact repost time: Nadaram Harfi (Dec 30) BEFORE RepNewRel (Dec 28)
+    expect(streamTitles).toEqual(['Nadaram Harfi', 'RepNewRel']);
+    expect(container.textContent).toContain('· released');
   });
 
   it('P2-3: TrackMenu Add-to-Playlist never exposes non-owned playlists and shows one status message per state', async () => {

@@ -7,7 +7,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SoundCloudFollowingCards } from '@/components/music/SoundCloudFollowingCards';
 import { SoundCloudStreamView } from '@/components/music/SoundCloudStreamView';
-import { formatStreamAge, formatStreamDateTooltip, formatStreamRepostAgeDiff, SafeSoundCloudImage, streamTrackBadge } from '@/components/music/soundCloudStreamShared';
+import { formatStreamAge, formatStreamDateTooltip, formatStreamReleaseAgeDiff, SafeSoundCloudImage, streamTrackBadge } from '@/components/music/soundCloudStreamShared';
 import {
   classifySoundCloudStreamItem,
   collectSoundCloudStream,
@@ -59,7 +59,7 @@ describe('SoundCloud Stream fixes', () => {
     vi.restoreAllMocks();
   });
 
-  it('sorts by exact release time across pages, dedupes, preserves non-null dates, and merges freshest metadata', () => {
+  it('sorts uploads by exact release time and reposts by exact repost time across pages, dedupes, preserves non-null dates, and merges freshest metadata', () => {
     const page1: SoundCloudStreamFeedResult = {
       tracks: [
         makeTrack({
@@ -80,7 +80,9 @@ describe('SoundCloud Stream fixes', () => {
       ],
       playlists: [],
       trackActivity: {
+        // Upload uses displayDate (2026-12-11T20:45:19Z), NOT activity.at (2026-12-29T12:00:00Z)
         '2450081901': { kind: 'upload', by: 'A', byId: '1', at: '2026-12-29T12:00:00Z' },
+        // Repost uses activity.at (2026-12-29T11:00:00Z), NOT displayDate (2026-12-10T10:00:00Z)
         '2450081913': { kind: 'repost', by: 'B', byId: '2', byActors: [{ id: '2', name: 'B' }], at: '2026-12-29T11:00:00Z' },
       },
       nextHref: 'https://api-v2.soundcloud.com/stream?offset=35',
@@ -97,7 +99,7 @@ describe('SoundCloud Stream fixes', () => {
           playbackCount: 550,
           artworkUrl: 'https://i1.sndcdn.com/artworks-zg-t500x500.jpg',
         }),
-        // Older activity timestamp but NEWER release date: MUST sort above older releases!
+        // Newer release date but OLDER repost timestamp: repost sorts by repost time (Dec 28 < Dec 29)!
         makeTrack({
           id: '999',
           title: 'Newer Release Older Repost',
@@ -114,7 +116,7 @@ describe('SoundCloud Stream fixes', () => {
     };
 
     const collected = collectSoundCloudStream([page1, page2], false);
-    expect(collected.tracks.map((t) => t.id)).toEqual(['999', '2450081901', '2450081913']);
+    expect(collected.tracks.map((t) => t.id)).toEqual(['2450081913', '999', '2450081901']);
     const zamin = collected.tracks.find((t) => t.id === '2450081901')!;
     expect(zamin.playbackCount).toBe(550);
     expect(zamin.artworkUrl).toBe('https://i1.sndcdn.com/artworks-zg-t500x500.jpg');
@@ -330,7 +332,7 @@ describe('SoundCloud Stream fixes', () => {
     expect(queryClient.getQueryState(soundCloudKeys.streamFeedInfinite(35))?.isInvalidated).toBe(true);
   });
 
-  it('shows exact release-time age and both Released/Reposted timestamps in tooltip for reposts', () => {
+  it('shows reposted-first tooltip for reposts and orders albums by exact release time (uploads) and repost time (reposts)', () => {
     const releaseMs = Date.parse('2026-12-28T16:19:00Z');
     const repostMs = Date.parse('2026-12-31T15:00:00Z');
     const nowMs = Date.parse('2026-12-31T16:19:00Z');
@@ -341,29 +343,42 @@ describe('SoundCloud Stream fixes', () => {
     expect(uploadTip).not.toContain('Reposted');
 
     const repostTip = formatStreamDateTooltip(releaseMs, repostMs, 'repost');
-    expect(repostTip).toMatch(/^Released .* · Reposted /);
+    expect(repostTip).toMatch(/^Reposted .* · Released /);
 
-    // Playlists sort by exact displayDate before midnight-UTC releaseDate
+    // Uploaded albums sort by exact displayDate before midnight-UTC releaseDate;
+    // reposted albums sort by exact repost event time.
     const collected = collectSoundCloudStream(
       [
         {
           tracks: [],
           playlists: [
             {
-              id: 'p-older',
-              title: 'Earlier Set',
+              id: 'p-repost-fresh',
+              title: 'Old Album Fresh Repost',
               owner: 'A',
               ownerId: '1',
               artworkUrl: null,
-              trackCount: 2,
+              trackCount: 8,
               permalinkUrl: null,
-              isAlbum: false,
+              isAlbum: true,
+              releaseDate: '2026-10-01T00:00:00Z',
+              displayDate: '2026-10-01T09:00:00Z',
+            },
+            {
+              id: 'p-upload-earlier',
+              title: 'Earlier Upload Album',
+              owner: 'C',
+              ownerId: '3',
+              artworkUrl: null,
+              trackCount: 5,
+              permalinkUrl: null,
+              isAlbum: true,
               releaseDate: '2026-12-30T00:00:00Z',
               displayDate: '2026-12-30T09:00:00Z',
             },
             {
-              id: 'p-newer',
-              title: 'Newer Set',
+              id: 'p-upload-later',
+              title: 'Newer Upload Album',
               owner: 'B',
               ownerId: '2',
               artworkUrl: null,
@@ -375,18 +390,19 @@ describe('SoundCloud Stream fixes', () => {
             },
           ],
           playlistActivity: {
-            'p-older': { kind: 'repost', by: 'X', byId: '9', at: '2026-12-31T16:00:00Z' },
-            'p-newer': { kind: 'upload', by: 'B', byId: '2', at: '2026-12-30T18:30:00Z' },
+            'p-repost-fresh': { kind: 'repost', by: 'X', byId: '9', at: '2026-12-31T16:00:00Z' },
+            'p-upload-earlier': { kind: 'upload', by: 'C', byId: '3', at: '2026-12-30T09:00:00Z' },
+            'p-upload-later': { kind: 'upload', by: 'B', byId: '2', at: '2026-12-30T18:30:00Z' },
           },
           nextHref: null,
         },
       ],
       false,
     );
-    expect(collected.playlists.map((p) => p.id)).toEqual(['p-newer', 'p-older']);
+    expect(collected.playlists.map((p) => p.id)).toEqual(['p-repost-fresh', 'p-upload-later', 'p-upload-earlier']);
   });
 
-  it('orders Reposts tab by repost time while keeping All/Uploads ordered by exact release time', async () => {
+  it('orders All by upload release time and repost time, Uploads by exact release time, and Reposts by exact repost time', async () => {
     const now = Date.now();
     const h = (n: number) => new Date(now - n * 3600_000).toISOString();
     const d = (n: number) => new Date(now - n * 86_400_000).toISOString();
@@ -411,7 +427,8 @@ describe('SoundCloud Stream fixes', () => {
       tracks: [
         // Uploaders (99, 98) are NOT followed, so these remain genuine repost-only items.
         makeTrack({ id: 'old-fresh-rep', title: 'Nadaram Harfi', artistId: '99', displayDate: d(98), releaseDate: d(98) }),
-        makeTrack({ id: 'new-rep', title: 'Telesm Asemoon', artistId: '98', displayDate: d(3), releaseDate: d(3) }),
+        makeTrack({ id: 'new-rep', title: 'Telesm Asemoon', artistId: '98', displayDate: d(4), releaseDate: d(4) }),
+        makeTrack({ id: 'mid-upload', title: 'EMPERATORY', artistId: '10', displayDate: d(3), releaseDate: d(3) }),
         makeTrack({ id: 'new-upload', title: 'DIDAR', artistId: '10', displayDate: h(1), releaseDate: h(1) }),
       ],
       playlists: [],
@@ -428,6 +445,12 @@ describe('SoundCloud Stream fixes', () => {
           by: 'Amin Tijay',
           byId: '30',
           byActors: [{ id: '30', name: 'Amin Tijay' }],
+          at: new Date(now - (3 * 86_400_000 - 3600_000)).toISOString(),
+        },
+        'mid-upload': {
+          kind: 'upload' as const,
+          by: 'CEIJY',
+          byId: '10',
           at: d(3),
         },
         'new-upload': {
@@ -440,8 +463,8 @@ describe('SoundCloud Stream fixes', () => {
       nextHref: null,
     };
 
-    expect(formatStreamRepostAgeDiff(Date.parse(d(98)), Date.parse(h(21)), now)).toBe('21h');
-    expect(formatStreamRepostAgeDiff(Date.parse(d(3)), Date.parse(d(3)) + 30 * 60_000, now)).toBeNull();
+    expect(formatStreamReleaseAgeDiff(Date.parse(d(98)), Date.parse(h(21)), now)).toBe('3mo');
+    expect(formatStreamReleaseAgeDiff(Date.parse(d(3)), Date.parse(d(3)) + 30 * 60_000, now)).toBeNull();
 
     queryClient.setQueryData(soundCloudKeys.streamFeedInfinite(35), { pages: [page], pageParams: [null] });
     queryClient.setQueryData(extensionQueryKey, {
@@ -449,11 +472,41 @@ describe('SoundCloud Stream fixes', () => {
       bridge: { call: vi.fn(async () => page), subscribe: () => () => {} },
     });
 
-    // Reposts tab preserves canonical release-time order (exact subsequence of All) while showing repost age diff.
+    // All tab interleaves uploads (exact release time) and reposts (exact repost time)
     await act(async () => {
       root.render(
         <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={['/soundcloud/stream?filter=reposts']}>
+          <MemoryRouter key="stream-all" initialEntries={['/soundcloud/stream']}>
+            <SoundCloudStreamView title="Stream" />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    const allTitles = [...container.querySelectorAll('section[aria-label="Tracks"] a[href^="/soundcloud/track/"]')].map(
+      (a) => a.textContent?.trim(),
+    );
+    expect(allTitles).toEqual(['DIDAR', 'Nadaram Harfi', 'Telesm Asemoon', 'EMPERATORY']);
+
+    // Uploads tab keeps exact release-time order (exact subsequence of All)
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter key="stream-uploads" initialEntries={['/soundcloud/stream?filter=uploads']}>
+            <SoundCloudStreamView title="Stream" />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    const uploadTitles = [...container.querySelectorAll('section[aria-label="Tracks"] a[href^="/soundcloud/track/"]')].map(
+      (a) => a.textContent?.trim(),
+    );
+    expect(uploadTitles).toEqual(['DIDAR', 'EMPERATORY']);
+
+    // Reposts tab orders by exact repost time (exact subsequence of All) and shows original release age diff
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter key="stream-reposts" initialEntries={['/soundcloud/stream?filter=reposts']}>
             <SoundCloudStreamView title="Stream" />
           </MemoryRouter>
         </QueryClientProvider>,
@@ -462,8 +515,8 @@ describe('SoundCloud Stream fixes', () => {
     const repostTitles = [...container.querySelectorAll('section[aria-label="Tracks"] a[href^="/soundcloud/track/"]')].map(
       (a) => a.textContent?.trim(),
     );
-    expect(repostTitles).toEqual(['Telesm Asemoon', 'Nadaram Harfi']);
-    expect(container.textContent).toContain('· reposted 21h');
+    expect(repostTitles).toEqual(['Nadaram Harfi', 'Telesm Asemoon']);
+    expect(container.textContent).toContain('· released 3mo');
 
     // Home Following Reposts tab matches!
     const streamMock = {
@@ -481,7 +534,7 @@ describe('SoundCloud Stream fixes', () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={['/home?chip=following&filter=reposts']}>
+          <MemoryRouter key="home-reposts" initialEntries={['/home?chip=following&filter=reposts']}>
             <SoundCloudFollowingCards stream={streamMock} />
           </MemoryRouter>
         </QueryClientProvider>,
@@ -490,7 +543,7 @@ describe('SoundCloud Stream fixes', () => {
     const cardTitles = [...container.querySelectorAll('section[aria-label="Latest from artists you follow"] a[href^="/soundcloud/track/"]')].map(
       (a) => a.textContent?.trim(),
     );
-    expect(cardTitles).toEqual(['Telesm Asemoon', 'Nadaram Harfi']);
-    expect(container.textContent).toContain('· reposted 21h');
+    expect(cardTitles).toEqual(['Nadaram Harfi', 'Telesm Asemoon']);
+    expect(container.textContent).toContain('· released 3mo');
   });
 });

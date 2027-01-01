@@ -2,6 +2,7 @@ import { PrefetchLink } from '@/components/PrefetchLink';
 import { PauseIcon, PlayIcon } from '@/components/icons/Transport';
 import type { MusicItem } from '@/data/music/types';
 import { usePlayer } from '@/state/player';
+import type { QueueSource } from '@/playback/queue/timeline';
 import { Artwork } from './Artwork';
 import { ExplicitBadge, PreviewBadge } from './ExplicitBadge';
 import { artistHref, hrefFor } from './links';
@@ -44,7 +45,7 @@ function Byline({ item }: { item: MusicItem }) {
   );
 }
 
-function PlayPlatter({ item }: { item: MusicItem }) {
+function PlayPlatter({ item, onPlay }: { item: MusicItem; onPlay?: () => void }) {
   return (
     <button
       className="pointer-events-auto absolute bottom-2.5 left-2.5 grid size-[30px] place-items-center rounded-full bg-thin-material text-white group-hover/art:[backdrop-filter:saturate(180%)_blur(16px)] group-focus-visible/art:[backdrop-filter:saturate(180%)_blur(16px)] hover:bg-key-bg"
@@ -52,7 +53,8 @@ function PlayPlatter({ item }: { item: MusicItem }) {
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        playTrack(item);
+        if (onPlay) onPlay();
+        else playTrack(item);
       }}
     >
       <PlayIcon size={16} />
@@ -95,7 +97,21 @@ function FramedArtwork({ item, width, aspect, frame }: { item: MusicItem; width:
 }
 
 /** The artwork with its hover scrim, linking to the item or playing it. */
-function LockupArtwork({ item, width, aspect, frame = aspect }: { item: MusicItem; width: number; aspect: number; frame?: number }) {
+function LockupArtwork({
+  item,
+  width,
+  aspect,
+  frame = aspect,
+  onPlay,
+  source,
+}: {
+  item: MusicItem;
+  width: number;
+  aspect: number;
+  frame?: number;
+  onPlay?: () => void;
+  source?: QueueSource;
+}) {
   const href = hrefFor(item);
   const current = usePlayer((s) =>
     isMusicItemCurrent(
@@ -107,6 +123,7 @@ function LockupArtwork({ item, width, aspect, frame = aspect }: { item: MusicIte
   );
   const playing = usePlayer((s) => current && (s.status === 'playing' || s.status === 'buffering'));
   const showIndicator = usePlayer((s) => current && s.status !== 'error');
+  const play = onPlay ?? (() => playTrack(item));
   return (
     <div className="group/art relative rounded-artwork-md">
       <FramedArtwork item={item} width={width} aspect={aspect} frame={frame} />
@@ -119,16 +136,17 @@ function LockupArtwork({ item, width, aspect, frame = aspect }: { item: MusicIte
       {href ? (
         <PrefetchLink to={href} className={overlayLink} aria-label={item.title} />
       ) : (
-        <button className={overlayLink} aria-label={`Play ${item.title}`} onClick={() => playTrack(item)} />
+        <button className={overlayLink} aria-label={`Play ${item.title}`} onClick={play} />
       )}
       {/* Hover scrim and platter (report §2: --lockupHoverBGColor, opacity .1s ease-in). */}
-      <div className="pointer-events-none absolute inset-0 z-2 rounded-[inherit] bg-lockup-hover opacity-0 transition-opacity duration-100 ease-in group-focus-visible/art:opacity-100 group-hover/art:opacity-100">{isPlayable(item) && <PlayPlatter item={item} />}</div>
+      <div className="pointer-events-none absolute inset-0 z-2 rounded-[inherit] bg-lockup-hover opacity-0 transition-opacity duration-100 ease-in group-focus-visible/art:opacity-100 group-hover/art:opacity-100">{isPlayable(item) && <PlayPlatter item={item} onPlay={play} />}</div>
       {/* The track menu (report §14) for playable items: top-right, the
           platter's counterpart in the same glass, revealed with the scrim
           and held visible while its menu is open. */}
       {isPlayable(item) && (
         <TrackMenu
           track={toTrack(item)}
+          source={source}
           className="absolute top-2 right-2 z-3 grid size-7 place-items-center rounded-full bg-thin-material text-white opacity-0 transition-opacity duration-100 ease-in group-hover/art:opacity-100 group-hover/art:[backdrop-filter:saturate(180%)_blur(16px)] focus-visible:opacity-100 focus-visible:[backdrop-filter:saturate(180%)_blur(16px)] hover:bg-key-bg data-open:opacity-100 data-open:[backdrop-filter:saturate(180%)_blur(16px)]"
         />
       )}
@@ -137,11 +155,23 @@ function LockupArtwork({ item, width, aspect, frame = aspect }: { item: MusicIte
 }
 
 /** Square lockup (report §2): artwork, hover scrim with play platter, title and subtitle. */
-export function SquareLockup({ item, width = 220, frame }: { item: MusicItem; width?: number; frame?: number }) {
+export function SquareLockup({
+  item,
+  width = 220,
+  frame,
+  onPlay,
+  source,
+}: {
+  item: MusicItem;
+  width?: number;
+  frame?: number;
+  onPlay?: () => void;
+  source?: QueueSource;
+}) {
   const href = hrefFor(item);
   return (
     <div className={lockup}>
-      <LockupArtwork item={item} width={Math.max(width, 280)} aspect={1} frame={frame} />
+      <LockupArtwork item={item} width={Math.max(width, 280)} aspect={1} frame={frame} onPlay={onPlay} source={source} />
       <div className={caption}>
         <div className={title}>
           {href ? (

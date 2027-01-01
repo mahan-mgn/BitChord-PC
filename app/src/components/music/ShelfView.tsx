@@ -256,17 +256,31 @@ export function TrackShelf({
   tracks,
   source,
   flow = 'column',
+  layout = 'tracks',
 }: {
   title: string;
   to?: string | null;
   tracks: Track[];
   source: QueueSource;
   flow?: 'column' | 'row';
+  layout?: 'tracks' | 'square';
 }) {
   return (
     <section className={shelfSection} aria-label={title}>
       <ShelfTitle title={title} to={to} />
-      {flow === 'row' ? (
+      {layout === 'square' ? (
+        <ShelfScroller kind="square">
+          {tracks.map((track, i) => (
+            <li key={track.videoId}>
+              <SquareLockup
+                item={trackItem(track)}
+                onPlay={() => playList(tracks, i, { source })}
+                source={source}
+              />
+            </li>
+          ))}
+        </ShelfScroller>
+      ) : flow === 'row' ? (
         <RowMajorTrackShelfScroller tracks={tracks} source={source} />
       ) : (
         <ShelfScroller kind="tracks">

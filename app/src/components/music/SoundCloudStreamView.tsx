@@ -13,7 +13,7 @@ import { SoundCloudAccountBanner } from '@/components/music/SoundCloudAccountBan
 import {
   formatStreamAge,
   formatStreamDateTooltip,
-  formatStreamRepostAgeDiff,
+  formatStreamReleaseAgeDiff,
   parseStreamFilter,
   ReposterAttribution,
   scanLoadMoreStream,
@@ -33,6 +33,8 @@ import {
   soundCloudPlaylistToMusicItem,
   soundCloudTrackIdOf,
   soundCloudTrackToTrack,
+  streamPlaylistActivityTimeMs,
+  streamPlaylistReleaseTimeMs,
   streamTrackActivityTimeMs,
   streamTrackReleaseTimeMs,
 } from '@/data/soundcloud/api';
@@ -131,8 +133,9 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
     return { all: allTracks.length + allPlaylists.length, uploads, reposts };
   }, [allTracks, allPlaylists, trackActivity, playlistActivity, myUserId, myUserName]);
 
-  // One canonical release-date order across All / Uploads / Reposts so Uploads and Reposts
-  // are always exact subsequences of All at every depth.
+  // One canonical Stream order across All / Uploads / Reposts:
+  // uploads by exact release time, reposts by exact repost time, so Uploads and Reposts
+  // are exact subsequences of All at every depth.
   const tracks = useMemo(() => {
     const filtered =
       filter === 'all'
@@ -147,19 +150,29 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
       return classify(playlistActivity[pl.id]) === (filter === 'uploads' ? 'upload' : 'repost');
     });
     return filtered.map((pl) => {
-        const base = soundCloudPlaylistToMusicItem(pl);
-        const act = playlistActivity[pl.id];
-        const actors = getSoundCloudReposterActors(act, myUserName, myUserId);
-        if (actors.length > 0) {
-          const prefix = act?.kind === 'upload' ? 'Also reposted' : 'Reposted';
-          const repLine = formatSoundCloudReposters(
-            actors.map((a) => a.name),
-            prefix,
-          );
-          return { ...base, subtitle: `${repLine} · ${base.subtitle}` };
-        }
-        return base;
-      });
+      const base = soundCloudPlaylistToMusicItem(pl);
+      const act = playlistActivity[pl.id];
+      const kind = act?.kind ?? 'upload';
+      const releaseMs = streamPlaylistReleaseTimeMs(pl, act);
+      const activityMs = streamPlaylistActivityTimeMs(pl, act);
+      const age = formatStreamAge(kind === 'repost' ? activityMs : releaseMs);
+      const releaseAgeDiff = kind === 'repost' ? formatStreamReleaseAgeDiff(releaseMs, activityMs) : null;
+      const actors = getSoundCloudReposterActors(act, myUserName, myUserId);
+      if (actors.length > 0) {
+        const prefix = kind === 'upload' ? 'Also reposted' : 'Reposted';
+        const repLine = formatSoundCloudReposters(
+          actors.map((a) => a.name),
+          prefix,
+        );
+        return {
+          ...base,
+          subtitle: [repLine, age, base.subtitle, releaseAgeDiff ? `released ${releaseAgeDiff}` : null]
+            .filter(Boolean)
+            .join(' · '),
+        };
+      }
+      return age ? { ...base, subtitle: `${base.subtitle} · ${age}` } : base;
+    });
   }, [allPlaylists, playlistActivity, filter, myUserId, myUserName]);
 
   if (extension.state === 'missing') {
@@ -278,9 +291,10 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
     const kind = act?.kind ?? 'upload';
     const releaseMs = raw ? streamTrackReleaseTimeMs(raw, act) : 0;
     const activityMs = raw ? streamTrackActivityTimeMs(raw, act) : 0;
+    const sortMs = kind === 'repost' ? activityMs : releaseMs;
     const badge = streamTrackBadge(kind, releaseMs);
-    const age = formatStreamAge(releaseMs);
-    const repostAgeDiff = kind === 'repost' ? formatStreamRepostAgeDiff(releaseMs, activityMs) : null;
+    const age = formatStreamAge(sortMs);
+    const releaseAgeDiff = kind === 'repost' ? formatStreamReleaseAgeDiff(releaseMs, activityMs) : null;
     const absDate = formatStreamDateTooltip(releaseMs, activityMs, kind);
     const actors = getSoundCloudReposterActors(act, myUserName, myUserId);
 
@@ -305,9 +319,9 @@ export function SoundCloudStreamView({ title, back = false, fallback = '/soundcl
             className="text-[11px] text-[#ff7833]"
           />
         )}
-        {repostAgeDiff && (
+        {releaseAgeDiff && (
           <span title={absDate} className="shrink-0 text-[11px] text-tertiary tabular-nums">
-            · reposted {repostAgeDiff}
+            · released {releaseAgeDiff}
           </span>
         )}
       </span>

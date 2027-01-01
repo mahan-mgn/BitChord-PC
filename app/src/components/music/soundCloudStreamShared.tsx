@@ -48,9 +48,26 @@ export function formatStreamDateTooltip(
   if (kind !== 'repost') return rel ? `Released ${rel}` : undefined;
   const rep = formatStreamAbsoluteDate(activityMs);
   if (rel && rep && Math.abs(activityMs - releaseMs) >= 60_000) {
-    return `Released ${rel} · Reposted ${rep}`;
+    return `Reposted ${rep} · Released ${rel}`;
   }
-  return rel ? `Released ${rel}` : rep ? `Reposted ${rep}` : undefined;
+  return rep ? `Reposted ${rep}` : rel ? `Released ${rel}` : undefined;
+}
+
+/**
+ * Returns the original release age when a repost happened meaningfully after the
+ * track/playlist release, so users see both dates while sorting reposts by repost time.
+ */
+export function formatStreamReleaseAgeDiff(
+  releaseMs: number,
+  activityMs: number,
+  nowMs = Date.now(),
+): string | null {
+  if (!activityMs || !releaseMs) return null;
+  if (Math.abs(activityMs - releaseMs) < 60 * 60_000) return null;
+  const relAge = formatStreamAge(releaseMs, nowMs);
+  const actAge = formatStreamAge(activityMs, nowMs);
+  if (!relAge || relAge === actAge) return null;
+  return relAge;
 }
 
 /**

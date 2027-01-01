@@ -419,6 +419,33 @@ export function streamPlaylistActivityTimeMs(
   return parseTimeMs(activity?.at) ?? streamPlaylistReleaseTimeMs(playlist, undefined);
 }
 
+/**
+ * Canonical Stream sort timestamp:
+ * - For uploads: exact real release/publish time (`displayDate` > `releaseDate` > `createdAt` > `activity.at`).
+ * - For reposts: exact repost event time (`activity.at` > release time fallback).
+ *
+ * Keeps `Uploads` and `Reposts` as exact subsequences of `All` across all Stream surfaces.
+ */
+export function streamTrackSortTimeMs(
+  track: { displayDate?: string | null; releaseDate?: string | null; createdAt?: string | null },
+  activity: SoundCloudStreamActivity | undefined,
+): number {
+  if (activity?.kind === 'repost') {
+    return streamTrackActivityTimeMs(track, activity);
+  }
+  return streamTrackReleaseTimeMs(track, activity);
+}
+
+export function streamPlaylistSortTimeMs(
+  playlist: { displayDate?: string | null; releaseDate?: string | null; createdAt?: string | null },
+  activity: SoundCloudStreamActivity | undefined,
+): number {
+  if (activity?.kind === 'repost') {
+    return streamPlaylistActivityTimeMs(playlist, activity);
+  }
+  return streamPlaylistReleaseTimeMs(playlist, activity);
+}
+
 export function mergeSoundCloudTrack(prev: SoundCloudTrack, next: SoundCloudTrack): SoundCloudTrack {
   const prevMod = parseTimeMs(prev.lastModified) ?? 0;
   const nextMod = parseTimeMs(next.lastModified) ?? 0;
@@ -615,9 +642,10 @@ export function resolveIntrinsicStreamActivity(
  *    non-self reposters in `byActors`/`byList`), deduping tracks/playlists with freshest metadata.
  * 2. Exclude self-repost activities by user ID (and strip self from reposter lists) before
  *    sort, count, filter, or slice.
- * 3. Sort globally by exact release/publish timestamp DESC (`displayDate` > `releaseDate` >
- *    `createdAt` > `activity.at`) with stable ID DESC tie-break — identical regardless of
- *    fetch page boundaries.
+ * 3. Sort globally DESC by exact release/publish time for uploads (`displayDate` >
+ *    `releaseDate` > `createdAt` > `activity.at`) and exact repost time for reposts
+ *    (`activity.at` > release fallback), with stable ID DESC tie-break — identical
+ *    regardless of fetch page boundaries.
  * 4. Disjoint filter home: `uploads` = primary activity is `upload`; `reposts` = primary
  *    activity is a non-self `repost`; `all` = union (`all === uploads + reposts`).
  */
@@ -704,17 +732,18 @@ export function collectSoundCloudStream(
     }
   }
 
-  // Global canonical sort: exact release/publish timestamp DESC, then stable ID DESC tie-break.
+  // Global canonical sort: exact release time for uploads, exact repost time for reposts,
+  // with stable ID DESC tie-break so Uploads and Reposts are exact subsequences of All.
   tracksWithoutSelf.sort((a, b) => {
     const diff =
-      streamTrackReleaseTimeMs(b, trackActivity[b.id]) -
-      streamTrackReleaseTimeMs(a, trackActivity[a.id]);
+      streamTrackSortTimeMs(b, trackActivity[b.id]) -
+      streamTrackSortTimeMs(a, trackActivity[a.id]);
     return diff !== 0 ? diff : compareSoundCloudIdsDesc(a.id, b.id);
   });
   playlistsWithoutSelf.sort((a, b) => {
     const diff =
-      streamPlaylistReleaseTimeMs(b, playlistActivity[b.id]) -
-      streamPlaylistReleaseTimeMs(a, playlistActivity[a.id]);
+      streamPlaylistSortTimeMs(b, playlistActivity[b.id]) -
+      streamPlaylistSortTimeMs(a, playlistActivity[a.id]);
     return diff !== 0 ? diff : compareSoundCloudIdsDesc(a.id, b.id);
   });
 

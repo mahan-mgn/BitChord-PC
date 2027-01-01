@@ -13,7 +13,7 @@ import { playList, shuffleList } from '@/components/music/play';
 import {
   formatStreamAge,
   formatStreamDateTooltip,
-  formatStreamRepostAgeDiff,
+  formatStreamReleaseAgeDiff,
   parseStreamFilter,
   ReposterAttribution,
   SafeSoundCloudImage,
@@ -146,9 +146,10 @@ function TrackHeroCard({
   const repostActors = getSoundCloudReposterActors(activity, myUserName, myUserId);
   const releaseMs = streamTrackReleaseTimeMs(track, activity);
   const activityMs = streamTrackActivityTimeMs(track, activity);
+  const sortMs = kind === 'repost' ? activityMs : releaseMs;
   const badge = streamTrackBadge(kind, releaseMs);
-  const age = formatStreamAge(preferRepostAge ? activityMs : releaseMs);
-  const repostAgeDiff = kind === 'repost' ? formatStreamRepostAgeDiff(releaseMs, activityMs) : null;
+  const age = formatStreamAge(preferRepostAge ? activityMs : sortMs);
+  const releaseAgeDiff = kind === 'repost' ? formatStreamReleaseAgeDiff(releaseMs, activityMs) : null;
   const absDate = formatStreamDateTooltip(releaseMs, activityMs, kind);
   const durationLabel = formatDuration(track.durationSec);
   const artistHref = track.artistId ? `/soundcloud/artist/${encodeURIComponent(track.artistId)}` : null;
@@ -345,9 +346,9 @@ function TrackHeroCard({
                   prefix={kind === 'upload' ? 'Also reposted' : 'Reposted'}
                   className="min-w-0 text-[11px] font-medium text-[#ff9457] drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
                 />
-                {repostAgeDiff && (
+                {releaseAgeDiff && (
                   <span title={absDate} className="shrink-0 text-[10px] font-medium text-white/80 tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
-                    · reposted {repostAgeDiff}
+                    · released {releaseAgeDiff}
                   </span>
                 )}
               </div>
@@ -394,9 +395,10 @@ function PlaylistHeroCard({
   const repostActors = getSoundCloudReposterActors(activity, myUserName, myUserId);
   const releaseMs = streamPlaylistReleaseTimeMs(playlist, activity);
   const activityMs = streamPlaylistActivityTimeMs(playlist, activity);
+  const sortMs = kind === 'repost' ? activityMs : releaseMs;
   const badge = streamPlaylistBadge(playlist.isAlbum, kind, releaseMs);
-  const age = formatStreamAge(preferRepostAge ? activityMs : releaseMs);
-  const repostAgeDiff = kind === 'repost' ? formatStreamRepostAgeDiff(releaseMs, activityMs) : null;
+  const age = formatStreamAge(preferRepostAge ? activityMs : sortMs);
+  const releaseAgeDiff = kind === 'repost' ? formatStreamReleaseAgeDiff(releaseMs, activityMs) : null;
   const absDate = formatStreamDateTooltip(releaseMs, activityMs, kind);
   const countLabel = playlist.trackCount > 0 ? formatSoundCloudTrackCount(playlist.trackCount) : null;
 
@@ -472,9 +474,9 @@ function PlaylistHeroCard({
                 prefix={kind === 'upload' ? 'Also reposted' : 'Reposted'}
                 className="min-w-0 text-[11px] font-medium text-[#ff9457] drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
               />
-              {repostAgeDiff && (
+              {releaseAgeDiff && (
                 <span title={absDate} className="shrink-0 text-[10px] font-medium text-white/80 tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
-                  · reposted {repostAgeDiff}
+                  · released {releaseAgeDiff}
                 </span>
               )}
             </div>
@@ -576,7 +578,8 @@ export function SoundCloudFollowingCards({ stream }: SoundCloudFollowingCardsPro
     return { all: collected.tracks.length + collected.playlists.length, uploads, reposts };
   }, [collected, myUserId, myUserName]);
 
-  // One canonical release-date order across All / Uploads / Reposts mirroring Library Stream.
+  // One canonical Stream order across All / Uploads / Reposts mirroring Library Stream
+  // (uploads by exact release time, reposts by exact repost time).
   const filteredTracks = useMemo(
     () =>
       filter === 'all'

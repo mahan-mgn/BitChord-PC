@@ -86,13 +86,14 @@ describe('Stream canonical ordering, shelf parity, and self-repost exclusion (T1
     vi.restoreAllMocks();
   });
 
-  it('T1: Home Stream · Following shelf includes Recently Played overlap (TANAFOR, Risk, EMPERATORY, Vol. 5) in canonical order', async () => {
+  it('T1: Home Stream · Following shelf mirrors Stream Uploads tab (includes Recently Played overlap, excludes reposts, links to ?filter=uploads)', async () => {
     const tanafor = makeTrack({ id: 'tanafor', title: 'TANAFOR', displayDate: '2026-12-30T17:02:39Z' });
     const risk = makeTrack({ id: 'risk', title: 'Risk', displayDate: '2026-12-29T15:29:34Z' });
     const emperatory = makeTrack({ id: 'emp', title: 'EMPERATORY', displayDate: '2026-12-28T16:19:00Z' });
     const vol5 = makeTrack({ id: 'vol5', title: 'Vol. 5', displayDate: '2026-12-21T17:49:45Z' });
     const stars = makeTrack({ id: 'stars', title: 'Stars', displayDate: '2026-12-31T16:20:00Z' });
     const didar = makeTrack({ id: 'didar', title: 'DIDAR', displayDate: '2026-12-31T15:34:42Z' });
+    const repostOnly = makeTrack({ id: 'rep1', title: 'Nadaram Harfi', artistId: '999', displayDate: '2026-09-24T16:30:26Z' });
 
     installAuthAndExtension();
     queryClient.setQueryData(soundCloudKeys.history, [emperatory, risk, tanafor, vol5]);
@@ -107,11 +108,18 @@ describe('Stream canonical ordering, shelf parity, and self-repost exclusion (T1
     queryClient.setQueryData<InfiniteData<SoundCloudStreamFeedResult>>(soundCloudKeys.streamFeedInfinite(35), {
       pages: [
         {
-          tracks: [stars, didar, tanafor, risk, emperatory, vol5],
+          tracks: [stars, didar, repostOnly, tanafor, risk, emperatory, vol5],
           playlists: [],
           trackActivity: {
             stars: { kind: 'upload', by: '9ne', byId: '10', at: '2026-12-31T16:20:00Z' },
             didar: { kind: 'upload', by: 'Therichpia', byId: '10', at: '2026-12-31T15:34:42Z' },
+            rep1: {
+              kind: 'repost',
+              by: 'Ali Geramy',
+              byId: '20',
+              byActors: [{ id: '20', name: 'Ali Geramy' }],
+              at: '2026-12-30T19:57:37Z',
+            },
             tanafor: { kind: 'upload', by: 'Rowly', byId: '10', at: '2026-12-30T17:02:39Z' },
             risk: { kind: 'upload', by: 'Aminak', byId: '10', at: '2026-12-29T15:29:34Z' },
             emp: { kind: 'upload', by: 'CEIJY', byId: '10', at: '2026-12-28T16:19:00Z' },
@@ -137,8 +145,12 @@ describe('Stream canonical ordering, shelf parity, and self-repost exclusion (T1
       (s) => s.getAttribute('aria-label') === 'Stream · Following',
     );
     expect(shelf).toBeTruthy();
-    const titles = [...shelf!.querySelectorAll('li button[aria-label^="Play "]')].map((b) =>
-      b.getAttribute('aria-label')!.replace(/^Play /, ''),
+    const headingLink = shelf!.querySelector('a[href]');
+    expect(headingLink?.getAttribute('href')).toBe('/soundcloud/stream?filter=uploads');
+    // Renders as a single horizontal square-card row in exact release-time order.
+    expect(shelf!.querySelector('ul')?.className).toContain('[--rows:1]');
+    const titles = [...shelf!.querySelectorAll('li')].map((li) =>
+      li.querySelector('button[aria-label^="Play "]')?.getAttribute('aria-label')?.replace(/^Play /, ''),
     );
     expect(titles).toEqual(['Stars', 'DIDAR', 'TANAFOR', 'Risk', 'EMPERATORY', 'Vol. 5']);
   });
